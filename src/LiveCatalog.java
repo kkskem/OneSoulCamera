@@ -39,6 +39,25 @@ final class LiveCatalog {
         entries.put("full02.png",new Entry("贝拉","双手许愿","bella","日常",25));
         entries.put("full03.png",new Entry("贝拉","开心欢呼","bella","日常",26));
         entries.put("full04.png",new Entry("贝拉","酷酷站姿","bella","旅游",27));
+        entries.put("xinyi01.png",new Entry("心宜","笑眼比耶","xinyi","日常",28));
+        entries.put("full06.png",new Entry("思诺","头顶比心","sinuo","旅游",29));
+        entries.put("xinyi02.png",new Entry("心宜","双手捧脸","xinyi","同桌",30));
+        entries.put("sinuo02.png",new Entry("思诺","侧身飞吻","sinuo","日常",31));
+        entries.put("xinyi03.png",new Entry("心宜","眨眼猫爪","xinyi","美食",32));
+        entries.put("sinuo03.png",new Entry("思诺","伸手自拍","sinuo","旅游",33));
+        entries.put("xinyi04.png",new Entry("心宜","侧身招呼","xinyi","旅游",34));
+        entries.put("sinuo04.png",new Entry("思诺","托腮眨眼","sinuo","同桌",35));
+        entries.put("xinyi05.png",new Entry("心宜","双手问好","xinyi","日常",36));
+        entries.put("sinuo05.png",new Entry("思诺","单眼比耶","sinuo","旅游",37));
+        entries.put("xinyi06.png",new Entry("心宜","伸手相邀","xinyi","日常",38));
+        entries.put("sinuo06.png",new Entry("思诺","小海螺比心","sinuo","日常",39));
+        entries.put("full05.png",new Entry("心宜","交叉站姿","xinyi","旅游",40));
+        entries.put("sinuo07.png",new Entry("思诺","举起猫爪","sinuo","日常",41));
+        entries.put("full07.png",new Entry("心宜和思诺","并肩抬腿","group","旅游",42));
+    }
+    static boolean matchesMember(String label,String member) {
+        return label.equals(member) || ("心宜和思诺".equals(member)
+                && ("心宜".equals(label) || "思诺".equals(label)));
     }
     static boolean fullLength(String id){
         return "b:live02.png".equals(id)||"b:live08.png".equals(id)||"b:live09.png".equals(id)

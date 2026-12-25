@@ -42,6 +42,28 @@ public final class CatalogTest {
             assert !LiveCatalog.atTable("b:"+f);
             assert LiveCatalog.matchesScene(n==1||n==4?"旅游":"日常",extra.scene);
         }
+        int xinyi=0,sinuo=0;
+        for(String file:new String[]{"xinyi01.png","xinyi02.png","xinyi03.png","xinyi04.png",
+                "xinyi05.png","xinyi06.png","full05.png","full06.png","sinuo02.png","sinuo03.png",
+                "sinuo04.png","sinuo05.png","sinuo06.png","sinuo07.png","full07.png"}){
+            LiveCatalog.Entry e=LiveCatalog.lookup(file);
+            assert e!=null && ranks.add(e.rank);
+            boolean x=LiveCatalog.matchesMember("心宜",e.member);
+            boolean s=LiveCatalog.matchesMember("思诺",e.member);
+            assert x || s;
+            assert (x && s)==file.equals("full07.png");
+            assert !LiveCatalog.matchesMember("乃琳",e.member);
+            assert !LiveCatalog.matchesMember("自定义",e.member);
+            if(x)xinyi++;
+            if(s)sinuo++;
+            assert LiveCatalog.fullLength("b:"+file)==file.startsWith("full");
+            assert !LiveCatalog.fullLength("f:"+file);
+            boolean table=file.equals("xinyi02.png")||file.equals("sinuo04.png");
+            assert LiveCatalog.atTable("b:"+file)==table;
+            if(table)assert LiveCatalog.matchesScene("美食",e.scene);
+        }
+        assert xinyi==8 && sinuo==8 && ranks.size()==43;
+        assert LiveCatalog.matchesMember("自定义","自定义");
         assert !LiveCatalog.fullLength(null)&&!LiveCatalog.fullLength("b:full99.png");
         assert LiveCatalog.fullLength("b:live08.png")&&!LiveCatalog.fullLength("b:live15.png");
         assert LiveCatalog.lookup("live17.png").title.equals("俏皮托腮");

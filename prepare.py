@@ -8,10 +8,10 @@ import hashlib
 import shutil
 
 ROOT = Path(__file__).resolve().parent
-BASE = 'https://github.com/kkskem/OneSoulCamera/releases/download/v1.2.0/'
+BASE = 'https://github.com/kkskem/OneSoulCamera/releases/download/v1.3.0/'
 APK = {
-    'lite': ('OneSoulCamera-Lite-1.2.0.apk', 'b00a0a39d859a0081b9482dddeff0a860afc80bade1d4042c88738069d064b52'),
-    'full': ('OneSoulCamera-Full-1.2.0.apk', 'c0e5a115c24d5eb5a8605aab336de43f34b2b9b8fa6e45ac22a25017611550f1'),
+    'lite': ('OneSoulCamera-Lite-1.3.0.apk', '363c7cda04a101848b968f41a6684a757c7d7c9a46f02cf5004f539022ca0d95'),
+    'full': ('OneSoulCamera-Full-1.3.0.apk', 'e9ebf8f169ce668493f2bb24d6427a48b65ea5bdfaebf8804f2d04b40324de5d'),
 }
 AAR = 'onnxruntime-android-1.22.0.aar'
 MAVEN = 'https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/1.22.0/'

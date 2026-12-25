@@ -185,7 +185,7 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
             LiveCatalog.Entry live=LiveCatalog.lookup(fileName);
             if(live!=null) {
                 category=live.member; name=category+" · "+live.title;
-                icon="fan_"+live.icon;
+                icon="group".equals(live.icon) ? "group" : "fan_"+live.icon;
             } else if (lower.matches("q[0-5]_(nailin|bella|diana|xinyi|sinuo)")) {
                 String key=lower.substring(3);
                 icon="fan_"+key;
@@ -487,9 +487,12 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
             float[] t=PoseFit.table(id,frameRatio,aspect,1f);
             return new OverlayView.State(id,bmp,.5f,t[1],t[0],false,0);
         }
-        float wf=Math.min(.72f,.85f/Math.max(.0001f,frameRatio*aspect));
+        float maxWidth="b:full07.png".equals(id)?.94f:.72f;
+        float wf=Math.min(maxWidth,.85f/Math.max(.0001f,frameRatio*aspect));
         wf=Math.max(OverlayView.MIN_WIDTH_FRACTION,Math.min(OverlayView.MAX_WIDTH_FRACTION,wf));
-        return new OverlayView.State(id,bmp,.5f,(LiveCatalog.fullLength(id)?.965f:1f)-wf*frameRatio*aspect/2,wf,false,0);
+        // The selfie arm is cropped at the left edge of the original image.
+        float center="b:sinuo03.png".equals(id)?wf/2:.5f;
+        return new OverlayView.State(id,bmp,center,(LiveCatalog.fullLength(id)?.965f:1f)-wf*frameRatio*aspect/2,wf,false,0);
     }
 
     private OverlayView.State arrangedTransform(OverlayView.State state,int index,int count) {
@@ -1025,13 +1028,13 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
         java.util.function.IntConsumer filter = index -> {
             visible.clear();
             for (AssetItem item : assetItems) {
-                if ((index==0 || (index==7 ? favorite(item) : labels[index].equals(item.category))) &&
+                if ((index==0 || (index==7 ? favorite(item) : LiveCatalog.matchesMember(labels[index],item.category))) &&
                       (selectedFilter[1]==0 || selectedFilter[1]==5 && item.pose()>=0 ||
                        selectedFilter[1]==6 && item.pose()<0&&!item.imported ||
                        LiveCatalog.matchesScene(modes[selectedFilter[1]],item.scene()))) visible.add(item);
             }
             // Surface new full-length poses inside the existing member tab only.
-            if(index==1) Collections.sort(visible,java.util.Comparator.comparingInt(
+            if(index==1||index==4||index==5) Collections.sort(visible,java.util.Comparator.comparingInt(
                     item -> LiveCatalog.fullLength(item.id)?0:1));
             for (int i = 0; i < tiles.length; i++) {
                 tiles[i].setBackground(ui.round(colors[i], 15,
@@ -1060,7 +1063,7 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
         for (int i = 0; i < tiles.length; i++) {
             final int index = i;
             tiles[i].setOnClickListener(v -> {
-                if(index==labels.length-1 || (selectedFilter[1]==6||selectedFilter[1]==1) && (index==4||index==5))selectedFilter[1]=0;
+                if(index==labels.length-1)selectedFilter[1]=0;
                 filter.accept(index);
             });
         }
@@ -1268,7 +1271,7 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
         TextView statement=sheetButton("日常打卡与使用声明",CameraUi.LAVENDER);
         statement.setOnClickListener(v->showNotice());
         sheet.addView(statement,marginTop(-1,dp(42),5));
-        TextView version = ui.text("一个魂儿相机 · "+(lite()?"轻量版":"完整版")+" 1.2.0 · 免费开源", 12, CameraUi.MUTED, false);
+        TextView version = ui.text("一个魂儿相机 · "+(lite()?"轻量版":"完整版")+" 1.3.0 · 免费开源", 12, CameraUi.MUTED, false);
         version.setGravity(Gravity.CENTER);
         sheet.addView(version, marginTop(-1, dp(30), 7));
         showSheet(dialog, sheet);

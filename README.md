@@ -5,19 +5,29 @@
 **免费开源 · Android 10 及以上 · 非官方同人项目 · 本机处理**  
 欢迎下载、试用和反馈，也欢迎下载源码、修改功能、提交改进。
 
-[下载轻量版](https://github.com/kkskem/OneSoulCamera/releases/download/v1.2.0/OneSoulCamera-Lite-1.2.0.apk)　·　[下载完整版](https://github.com/kkskem/OneSoulCamera/releases/download/v1.2.0/OneSoulCamera-Full-1.2.0.apk)　·　[全部版本](https://github.com/kkskem/OneSoulCamera/releases)　·　[下载源码](https://github.com/kkskem/OneSoulCamera/archive/refs/heads/main.zip)
+[下载轻量版](https://github.com/kkskem/OneSoulCamera/releases/download/v1.3.0/OneSoulCamera-Lite-1.3.0.apk)　·　[下载完整版](https://github.com/kkskem/OneSoulCamera/releases/download/v1.3.0/OneSoulCamera-Full-1.3.0.apk)　·　[全部版本](https://github.com/kkskem/OneSoulCamera/releases)　·　[下载离线源码包](https://github.com/kkskem/OneSoulCamera/releases/download/v1.3.0/OneSoulCamera-1.3.0-source.zip)
+
+## v1.3.0 新增心宜和思诺的合影素材
+
+轻量版和完整版都新增了 **15 张取自公开动态的合影素材**。心宜、思诺各 7 张单人，另有 1 张双人「并肩抬腿」。原有 30 张 Q 版全部保留，现在共有 43 张普通合影素材和 30 张 Q 版。
+
+- 想拍全身照，打开「素材库」，点「心宜」或「思诺」，试试「交叉站姿」或「头顶比心」。点「直播」可只看非 Q 版合影素材。
+- 拍一顿饭，选「同桌」找心宜「双手捧脸」或思诺「托腮眨眼」。在「美食」中也能找到这两张。
+- 双人图在两位成员的分类下都能找到，在「全部」中只计一次。两人共用一个图层，移动、缩放、旋转会一起生效。
+
+[查看素材来源与处理说明](sources.csv)
 
 ## 选哪个版本
 
 | | 轻量版 Lite | 完整版 Full |
 | --- | --- | --- |
 | 适合 | 随手打卡、拍完即存 | 想把人物放在桌后或物体后面，拍完再细调 |
-| 1.2.0 安装包 | 约 66.5 MB | 约 225.9 MB |
-| 58 张内置素材、自定义导入、多层合影 | 支持 | 支持 |
+| 1.3.0 安装包 | 约 83.9 MB | 约 243.3 MB |
+| 73 张内置素材、自定义导入、多层合影 | 支持 | 支持 |
 | 拍照后 | 直接保存到相册 | 进入融合调整，可以直接保存 |
 | 调光、接触阴影、自动遮挡、点选和笔刷 | 不包含 | 支持，模型在本机运行 |
 
-两个版本可同时安装，收藏、自定义副本和构图分别保存。完整版沿用旧版包名和签名，已有本项目 1.1.0 的用户可以直接覆盖安装。请先保留自定义素材的原文件，卸载会清除应用私有数据。
+两个版本可同时安装，收藏、自定义副本和构图分别保存。两个版本都沿用各自的包名和签名。从 v1.2.0 升级时，下载同版本类型的 APK 直接覆盖安装即可，无需先卸载。请先保留自定义素材的原文件，卸载会清除应用私有数据。
 
 <p>
   <img width="28%" alt="相机预览与双人构图" src="camera.jpg">
@@ -49,7 +59,7 @@
 
 **拍一张隔桌合影**　选「同桌」，让人物下沿靠近对面桌沿。完整版拍完先试「自动遮挡」。如果碗盘挡得不对，切到「手动遮挡 → 点选物品」，点餐盘，必要时补选或排除区域，再选「物品在前」。可以针对指定成员设置前后关系。细小边缘可用「遮挡笔刷」擦除或恢复。选区预览需确认或取消才能保存。
 
-**管理素材**　内置 28 张合影素材和 30 张五人 Q 版。素材库点心形收藏，长按管理。批量导入支持 PNG、WebP 和 JPEG，推荐透明 PNG。导入后保存的是本机副本，删除副本不影响手机原图。应用不自动抠掉导入图片的背景。
+**管理素材**　内置 43 张合影素材和 30 张五人 Q 版。素材库点心形收藏，长按管理。批量导入支持 PNG、WebP 和 JPEG，推荐透明 PNG。导入后保存的是本机副本，删除副本不影响手机原图。应用不自动抠掉导入图片的背景。
 
 ## 隐私与局限
 
