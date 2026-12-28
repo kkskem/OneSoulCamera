@@ -108,6 +108,7 @@ def main() -> None:
         document.set('package', document.get('package') + '.trial')
         document.find('application').set(ANDROID_NS+'label', '一个魂儿·轻量测试' if lite else '一个魂儿·完整测试')
         label += '-Trial'
+    document.find('application/provider').set(ANDROID_NS+'authorities', document.get('package')+'.updates')
     ET.register_namespace('android',ANDROID_NS[1:-1])
     manifest = build / 'AndroidManifest.xml'
     ET.ElementTree(document).write(manifest,encoding='utf-8',xml_declaration=True)
@@ -130,6 +131,7 @@ def main() -> None:
                     archive.extract(name, ort)
         jars.append(ort / 'classes.jar')
     shared = {'CameraActivity','CameraGeometry','CameraMemoryPolicy','CameraUi',
+              'AppUpdater','UpdateFeed','UpdatePolicy','UpdateCache','UpdateProvider','UpdateApk','UpdateReminder',
               'LayerTransform','LiveCatalog','OverlayView','PoseFit','FusionMask','Composition','ExportLayers','CubicSampling'}
     sources = [f for f in sorted((PROJECT/'src').glob('*.java'))
                if (f.stem in shared or f.stem=='LiteActivity') and lite

@@ -76,7 +76,8 @@ final class LiveCatalog {
         entries.put("b05.png",new Entry("贝拉","捂脸害羞","bella","日常",60));
         entries.put("n06.png",new Entry("乃琳","礼帽邀约","nailin","日常",61));
         entries.put("j06.png",new Entry("嘉然","吊椅小憩","diana","美食",62));
-        entries.put("b06.png",new Entry("贝拉","紫裙猫耳","bella","日常",63));
+        // Keep the original filename for saved scenes and favorites. The post author is not the subject.
+        entries.put("b06.png",new Entry("乃琳","紫裙猫耳","nailin","日常",63));
         entries.put("g04.png",new Entry(TRIO,"夕阳下起跳","group","旅游",64));
     }
     static boolean matchesMember(String label,String member) {

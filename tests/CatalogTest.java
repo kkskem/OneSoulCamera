@@ -79,7 +79,8 @@ public final class CatalogTest {
             assert !LiveCatalog.matchesMember("心宜",e.member)&&!LiveCatalog.matchesMember("思诺",e.member);
             for(int k=0;k<members.length;k++){
                 boolean matched=LiveCatalog.matchesMember(members[k],e.member);
-                assert matched==(i==k || i==3&&!(j==2&&k==1));
+                int memberIndex=file.equals("b06.png")?0:i;
+                assert matched==(memberIndex==k || i==3&&!(j==2&&k==1));
                 if(matched)additional[k]++;
             }
             boolean standing=file.equals("j01.png")||file.equals("j05.png")||file.equals("b05.png");
@@ -92,7 +93,13 @@ public final class CatalogTest {
                 assert width>0&&width<=1&&width*ratio*aspect<=1.0001f;
             }
         }
-        assert additional[0]==10&&additional[1]==9&&additional[2]==10;
+        assert additional[0]==11&&additional[1]==9&&additional[2]==9;
+        LiveCatalog.Entry purple=LiveCatalog.lookup("b06.png");
+        assert "紫裙猫耳".equals(purple.title) && "nailin".equals(purple.icon);
+        assert LiveCatalog.matchesMember("乃琳",purple.member);
+        assert !LiveCatalog.matchesMember("贝拉",purple.member);
+        assert LiveCatalog.matchesScene("日常",purple.scene);
+        assert "b:b06.png".equals(LiveCatalog.upgrade("b:b06.png"));
         assert ranks.size()==65;
         for(int rank=0;rank<65;rank++)assert ranks.contains(rank);
         assert LiveCatalog.initialWidth("b:g02.png",.75f,.64f)==.94f;

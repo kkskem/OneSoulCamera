@@ -102,6 +102,7 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
 
     private FrameLayout root;
     private CameraUi ui;
+    private AppUpdater updater;
     private Dialog quickPicker;
     private SurfaceView surfaceView;
     private OverlayView overlayView;
@@ -249,6 +250,7 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        updater = new AppUpdater(this, lite(), prefs);
         ActivityManager manager=(ActivityManager)getSystemService(ACTIVITY_SERVICE);
         memoryPolicy=new CameraMemoryPolicy(manager!=null?manager.getLargeMemoryClass():192,
                 manager!=null&&manager.isLowRamDevice());
@@ -1311,6 +1313,7 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
                     + "禁止导入、制作或传播恶意、侵权、色情、暴力血腥、仇恨歧视、侮辱诽谤或侵犯隐私的素材。禁止冒充他人、骚扰、诈骗、恶意合成、误导宣传及损害成员或他人形象的行为。\n\n"
                     + "请只使用有权使用的图片，拍摄他人须征得同意。分享时请注明合成，勿冒充真实同框或官方背书。\n\n"
                     + "照片和导入素材在本机处理。角色及素材权利归原权利人，MIT 许可仅适用于项目原创代码。欢迎反馈和改进。\n\n"
+                    + "启动时默认向 GitHub 查询新版本，可在设置中关闭。不上传照片和素材。只有你选择更新才会下载，安装需经系统确认，升级后下次启动会清理应用内下载的安装包。\n\n"
                     + "github.com/kkskem/OneSoulCamera")
                 .setPositiveButton("知道了", null).show();
     }
@@ -1324,10 +1327,15 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
         SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         sheet.addView(settingSwitch("保存后查看照片", PREF_SHOW_RESULT, prefs), marginTop(-1, dp(53), 3));
         sheet.addView(settingSwitch("快门触感反馈", PREF_HAPTIC, prefs), marginTop(-1, dp(53), 3));
+        if (updater.supportsUpdates())
+            sheet.addView(settingSwitch("启动时检查更新", AppUpdater.AUTO, prefs), marginTop(-1, dp(53), 3));
+        TextView update=sheetButton("检查更新",CameraUi.PINK);
+        update.setOnClickListener(v -> { dialog.dismiss(); updater.check(); });
+        sheet.addView(update,marginTop(-1,dp(48),7));
         TextView statement=sheetButton("日常打卡与使用声明",CameraUi.LAVENDER);
         statement.setOnClickListener(v->showNotice());
         sheet.addView(statement,marginTop(-1,dp(42),5));
-        TextView version = ui.text("一个魂儿相机 · "+(lite()?"轻量版":"完整版")+" 1.4.0 · 免费开源", 12, CameraUi.MUTED, false);
+        TextView version = ui.text("一个魂儿相机 · "+updater.edition()+" "+updater.version()+" · 免费开源", 12, CameraUi.MUTED, false);
         version.setGravity(Gravity.CENTER);
         sheet.addView(version, marginTop(-1, dp(30), 7));
         showSheet(dialog, sheet);
@@ -1491,6 +1499,7 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == AppUpdater.REQ_INSTALL_ACCESS) { updater.permissionResult(); return; }
         if(requestCode==REQ_PHOTO) {
             if(resultCode==RESULT_OK&&data!=null)loadPhoto(data.getData());
             return;
@@ -1581,10 +1590,23 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
 
     // ---------------- 生命周期与相机 ----------------
 
+    boolean canOfferUpdate() {
+        return resumed && !destroyed && !isFinishing() && hasWindowFocus()
+                && !capturing && countdownTimer == null && albumUri == null
+                && fusionEditor == null && resultPage == null;
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && updater != null) updater.onFocus();
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
         resumed = true;
+        updater.resume();
         if (displayManager != null) displayManager.registerDisplayListener(displayListener, mainHandler);
         updateOrientation();
         if (surfaceReady && camera == null && hasCameraPermission()) maybeOpenCamera();
@@ -1593,6 +1615,7 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
 
     @Override
     protected void onPause() {
+        updater.pause();
         super.onPause();
         resumed = false;
         if (displayManager != null) displayManager.unregisterDisplayListener(displayListener);
@@ -1608,6 +1631,7 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
     @Override
     protected void onDestroy() {
         destroyed = true;
+        updater.close();
         cancelCountdown();
         mainHandler.removeCallbacksAndMessages(null);
         if (fusionEditor != null) { fusionEditor.dispose(); fusionEditor = null; }
