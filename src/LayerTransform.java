@@ -75,6 +75,16 @@ final class LayerTransform {
         }
     }
 
+    // Relative inverse depth has an unknown offset. Limit the visual correction
+    // to a single drag, and ignore small changes from the depth estimator.
+    static float perspectiveRatio(float origin, float destination) {
+        if (!Float.isFinite(origin) || !Float.isFinite(destination)) return 1f;
+        float delta = destination - origin;
+        float magnitude = Math.max(0f, Math.abs(delta) - .025f);
+        float adjustment = Math.min(.32f, magnitude * 1.2f);
+        return 1f + Math.copySign(adjustment, delta);
+    }
+
     static float normalAngle(float angle){
         if(!Float.isFinite(angle))return 0;
         angle%=360f;

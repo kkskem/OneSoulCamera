@@ -5,6 +5,10 @@ public final class LayerTransformTest {
         if(Math.abs(v-expected)>.001f)throw new AssertionError(name+": "+v+" != "+expected);
     }
     public static void main(String[] args){
+        close(LayerTransform.perspectiveRatio(.5f,.52f),1,"small variations ignored");
+        close(LayerTransform.perspectiveRatio(.5f,Float.NaN),1,"hidden feet");
+        close(LayerTransform.perspectiveRatio(.9f,.1f),.68f,"far size limit");
+        close(LayerTransform.perspectiveRatio(.1f,.9f),1.32f,"near size limit");
         LayerTransform.Pinch gesture=LayerTransform.pinch(90,150,.4f,170,50,100,150,100,
                 120,40,120,240,.05f,3);
         close(gesture.width,.8f,"pinch zoom");close(gesture.angle,-100,"pinch rotation wraps");

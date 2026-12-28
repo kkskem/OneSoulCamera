@@ -12,6 +12,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.graphics.ImageDecoder;
 import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
 import android.os.CountDownTimer;
@@ -77,6 +78,24 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
     private static final String PREF_HAPTIC = "shutter_haptic";
     private static final int REQ_CAMERA = 41;
     private static final int REQ_IMPORT = 42;
+    private static final int REQ_PHOTO = 43;
+    private Uri albumUri;
+    private Bitmap albumBitmap;
+    private boolean photoDepthActive;
+    private boolean albumStartLandscape;
+    private boolean returningFromAlbum;
+    final boolean fromAlbum(){return albumUri!=null;}
+
+    // Edition hooks keep the lightweight APK free of inference libraries.
+    void initDepth(CameraUi ui) {}
+    void depthCamera(Camera device,Camera.Parameters params,int degrees,boolean mirror) {}
+    void depthPhoto(Bitmap image) {}
+    void depthSelection() {}
+    boolean cancelReferencePick() { return false; }
+    void resetDepth() {}
+    void stopDepth() {}
+    void captureDepth() {}
+
     private static final String PREFS = "nailin_heying";
     private static final int MAX_MEMBERS = 8;
     private CameraMemoryPolicy memoryPolicy;
@@ -184,7 +203,9 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
             String icon = "trio";
             LiveCatalog.Entry live=LiveCatalog.lookup(fileName);
             if(live!=null) {
-                category=live.member; name=category+" · "+live.title;
+                category=live.member;
+                // Keep the action visible on small cards even when three names share one image.
+                name="group".equals(live.icon)&&fileName.startsWith("g")?live.title:category+" · "+live.title;
                 icon="group".equals(live.icon) ? "group" : "fan_"+live.icon;
             } else if (lower.matches("q[0-5]_(nailin|bella|diana|xinyi|sinuo)")) {
                 String key=lower.substring(3);
@@ -232,6 +253,8 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
         memoryPolicy=new CameraMemoryPolicy(manager!=null?manager.getLargeMemoryClass():192,
                 manager!=null&&manager.isLowRamDevice());
         aspectMode = prefs.getInt("aspect_mode", 0);
+        if(!prefs.contains("legacy_aspect"))
+            prefs.edit().putInt("legacy_aspect",aspectMode).apply();
         isFront = prefs.getBoolean("is_front", false);
         landscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
         displayDegrees = currentDisplayDegrees();
@@ -292,6 +315,7 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
                 OverlayView.State state=overlayView.snapshot();
                 if(state!=null){
                     overlayView.setState(state.assetId,state.cx,state.cy,state.widthFraction,state.flipX,angle);
+                    saveTransform();
                     ui.setRotationAngle(angle);
                 }
             }
@@ -302,6 +326,8 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
             @Override public void library() { if (!capturing) { cancelCountdown(); showAssetDialog(); } }
             @Override public void switchLens() { switchCamera(); }
             @Override public void capture() { takePhoto(); }
+            @Override public void choosePhoto() { CameraActivity.this.choosePhoto(); }
+            @Override public void exitPhoto() { exitAlbum(); }
             @Override public void previewSizeChanged() { updatePreviewBoxSize(); }
             @Override public void changeZoom(int index) { setZoom(index); }
             @Override public void toggleGrid() {
@@ -314,6 +340,7 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
         root = ui.root;
         surfaceView = ui.surfaceView;
         overlayView = ui.overlayView;
+        initDepth(ui);
         overlayView.setOnFocusTapListener(this::focusAt);
         surfaceView.getHolder().addCallback(this);
     }
@@ -324,7 +351,7 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
     }
 
     private void updatePreviewBoxSize() {
-        if (ui != null) ui.layoutPreview(frameRatio, nativePreviewRatio, softwareZoom);
+        if (ui != null) ui.layoutPreview(frameRatio,fromAlbum()?frameRatio:nativePreviewRatio,fromAlbum()?1f:softwareZoom);
     }
 
     private int dp(int v) { return ui.dp(v); }
@@ -415,6 +442,7 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
 
     private void updateSelectedAsset() {
         currentAsset=findAsset(overlayView.selectedId());
+        depthSelection();
         if(currentAsset==null){
             ui.setAsset("暂无素材","library",false,overlayView.count());
             if(ui.isRotationEditing())ui.showRotationControls(false,0);
@@ -444,11 +472,29 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
     }
 
     private String transformKey(AssetItem item) {
-        return "transform_"+item.id+(landscape?"_landscape":"");
+        return Composition.key(item.id,landscape,aspectMode);
     }
 
     private OverlayView.State readTransform(AssetItem item,Bitmap bmp,OverlayView.State fallback) {
-        String saved=getSharedPreferences(PREFS,MODE_PRIVATE).getString(transformKey(item),null);
+        if(fromAlbum())return fallback;
+        SharedPreferences prefs=getSharedPreferences(PREFS,MODE_PRIVATE);
+        // Exiting a photo after rotating: use the previous camera pose only if
+        // this orientation has never had a composition of its own.
+        if(returningFromAlbum && albumStartLandscape!=landscape) {
+            OverlayView.State old=readPose(prefs,item,bmp,null,albumStartLandscape);
+            if(old!=null){
+                float[] fit=Composition.fit(old.cx,old.cy,old.widthFraction,old.rotation,
+                    (float)bmp.getHeight()/bmp.getWidth(),CameraGeometry.frameRatio(aspectMode,albumStartLandscape),frameRatio);
+                fallback=old.with(fit[0],fit[1],fit[2],old.flipX,old.rotation);
+            }
+        }
+        return readPose(prefs,item,bmp,fallback,landscape);
+    }
+    private OverlayView.State readPose(SharedPreferences prefs,AssetItem item,Bitmap bmp,
+                                       OverlayView.State fallback,boolean horizontal) {
+        String saved=prefs.getString(Composition.key(item.id,horizontal,aspectMode),null);
+        if(saved==null && aspectMode==prefs.getInt("legacy_aspect",0))
+            saved=prefs.getString("transform_"+item.id+(horizontal?"_landscape":""),null);
         if(saved!=null) {
             String[] parts=saved.split(",");
             if(parts.length>=4)try {
@@ -477,7 +523,7 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
             return new OverlayView.State(id,bmp,center,t[1],t[0],false,0);
         }
         float cy=(LiveCatalog.fullLength(id)?.965f:1f)-wf*frameRatio*bmp.getHeight()/bmp.getWidth()/2;
-        if(LiveCatalog.fullLength(id))center=Math.max(wf/2,Math.min(1-wf/2,center));
+        if(LiveCatalog.fullLength(id)||LiveCatalog.group(id))center=Math.max(wf/2,Math.min(1-wf/2,center));
         return new OverlayView.State(id,bmp,center,cy,wf,false,0);
     }
 
@@ -487,8 +533,7 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
             float[] t=PoseFit.table(id,frameRatio,aspect,1f);
             return new OverlayView.State(id,bmp,.5f,t[1],t[0],false,0);
         }
-        float maxWidth="b:full07.png".equals(id)?.94f:.72f;
-        float wf=Math.min(maxWidth,.85f/Math.max(.0001f,frameRatio*aspect));
+        float wf=LiveCatalog.initialWidth(id,frameRatio,aspect);
         wf=Math.max(OverlayView.MIN_WIDTH_FRACTION,Math.min(OverlayView.MAX_WIDTH_FRACTION,wf));
         // The selfie arm is cropped at the left edge of the original image.
         float center="b:sinuo03.png".equals(id)?wf/2:.5f;
@@ -529,13 +574,16 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
         saveTransform();
     }
 
-    private void restoreTransform() {
+    private void restoreTransform(float previousRatio) {
+        overlayView.cancelTransform();
         List<OverlayView.State> states=overlayView.snapshots();
         for(int i=0;i<states.size();i++) {
             OverlayView.State old=states.get(i);
             AssetItem item=findAsset(old.assetId);
             if(item==null)continue;
-            OverlayView.State fallback=states.size()==1?defaultTransform(old.assetId,old.bitmap):arrangedTransform(old,i,states.size());
+            float[] pos=Composition.fit(old.cx,old.cy,old.widthFraction,old.rotation,
+                    (float)old.bitmap.getHeight()/old.bitmap.getWidth(),previousRatio,frameRatio);
+            OverlayView.State fallback=old.with(pos[0],pos[1],pos[2],old.flipX,old.rotation);
             OverlayView.State s=readTransform(item,old.bitmap,fallback);
             overlayView.setState(s.assetId,s.cx,s.cy,s.widthFraction,s.flipX,s.rotation);
         }
@@ -569,7 +617,7 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
     }
 
     private void saveTransform() {
-        if(restoringGroup||overlayView==null)return;
+        if(restoringGroup||overlayView==null||fromAlbum())return;
         SharedPreferences.Editor edit=getSharedPreferences(PREFS,MODE_PRIVATE).edit();
         JSONArray ids=new JSONArray();
         for(OverlayView.State state:overlayView.snapshots()) {
@@ -814,23 +862,27 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
             dialog.getWindow().setLayout(landscape?Math.min(dp(316),root.getWidth()):-1,-2);
         }
         quickPicker=dialog;
-        // Fit the preview above the bottom sheet without changing saved coordinates or camera zoom.
+        // Fit beside the side panel or above the bottom sheet, without editing layer coordinates.
         sheet.post(()->{
-            if(!dialog.isShowing() || landscape || ui.previewFrame.getHeight()==0)return;
+            if(!dialog.isShowing() || ui.previewFrame.getHeight()==0 || ui.previewFrame.getWidth()==0)return;
             int[] framePos=new int[2],sheetPos=new int[2];
             ui.previewFrame.getLocationOnScreen(framePos);
             sheet.getLocationOnScreen(sheetPos);
-            int visibleHeight=sheetPos[1]-framePos[1]-dp(6);
-            float scale=Math.min(1f,Math.max(.2f,visibleHeight/(float)ui.previewFrame.getHeight()));
+            int axis=landscape?0:1;
+            int space=sheetPos[axis]-framePos[axis]-dp(6);
+            int size=landscape?ui.previewFrame.getWidth():ui.previewFrame.getHeight();
+            float scale=Math.min(1f,Math.max(.2f,space/(float)size));
             ui.previewFrame.setScaleX(scale);
             ui.previewFrame.setScaleY(scale);
-            ui.previewFrame.setTranslationY(-(1-scale)*ui.previewFrame.getHeight()/2);
+            ui.previewFrame.setTranslationX(landscape?-(1-scale)*size/2:0);
+            ui.previewFrame.setTranslationY(landscape?0:-(1-scale)*size/2);
         });
         dialog.setOnDismissListener(d->{
             if(quickPicker!=dialog)return;
             quickPrefs.edit().putString("quick_category",labels[picker.index]).apply();
             quickPicker=null;
             ui.previewFrame.setTranslationY(0);
+            ui.previewFrame.setTranslationX(0);
             ui.previewFrame.setScaleX(1);ui.previewFrame.setScaleY(1);
         });
         // Keep the category, never restore a destructive mode such as Replace.
@@ -1034,7 +1086,7 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
                        LiveCatalog.matchesScene(modes[selectedFilter[1]],item.scene()))) visible.add(item);
             }
             // Surface new full-length poses inside the existing member tab only.
-            if(index==1||index==4||index==5) Collections.sort(visible,java.util.Comparator.comparingInt(
+            if(index>=1&&index<=5) Collections.sort(visible,java.util.Comparator.comparingInt(
                     item -> LiveCatalog.fullLength(item.id)?0:1));
             for (int i = 0; i < tiles.length; i++) {
                 tiles[i].setBackground(ui.round(colors[i], 15,
@@ -1180,6 +1232,10 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
                     overlayView.remove(target.id);
                     updateSelectedAsset();
                     saveTransform();
+                    SharedPreferences.Editor positions=getSharedPreferences(PREFS,MODE_PRIVATE).edit();
+                    for(int a=0;a<2;a++)for(boolean wide:new boolean[]{false,true})
+                        positions.remove(Composition.key(target.id,wide,a));
+                    positions.apply();
                     getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove("transform_" + target.id).remove("transform_" + target.id + "_landscape").apply();
                     getSharedPreferences(PREFS,MODE_PRIVATE).edit().remove("star_"+target.id).apply();
                     sheet.dismiss();
@@ -1266,12 +1322,12 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
         sheet.addView(settingRow("照片画质", "JPEG 98 · 最高 "+(memoryPolicy.photoPixels/1_000_000)+"MP"), marginTop(-1, dp(50), 7));
         sheet.addView(settingRow("保存位置", "系统相册 · 一个魂儿相机"), marginTop(-1, dp(50), 3));
         SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
-        sheet.addView(settingSwitch("拍摄完成后查看照片", PREF_SHOW_RESULT, prefs), marginTop(-1, dp(53), 3));
+        sheet.addView(settingSwitch("保存后查看照片", PREF_SHOW_RESULT, prefs), marginTop(-1, dp(53), 3));
         sheet.addView(settingSwitch("快门触感反馈", PREF_HAPTIC, prefs), marginTop(-1, dp(53), 3));
         TextView statement=sheetButton("日常打卡与使用声明",CameraUi.LAVENDER);
         statement.setOnClickListener(v->showNotice());
         sheet.addView(statement,marginTop(-1,dp(42),5));
-        TextView version = ui.text("一个魂儿相机 · "+(lite()?"轻量版":"完整版")+" 1.3.0 · 免费开源", 12, CameraUi.MUTED, false);
+        TextView version = ui.text("一个魂儿相机 · "+(lite()?"轻量版":"完整版")+" 1.4.0 · 免费开源", 12, CameraUi.MUTED, false);
         version.setGravity(Gravity.CENTER);
         sheet.addView(version, marginTop(-1, dp(30), 7));
         showSheet(dialog, sheet);
@@ -1297,6 +1353,128 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
         return row;
     }
 
+    private void choosePhoto() {
+        if(capturing || resultPage!=null || fusionEditor!=null)return;
+        cancelCountdown();
+        if(android.os.Build.VERSION.SDK_INT>=33) {
+            Intent picker=new Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*");
+            try { startActivityForResult(picker,REQ_PHOTO);return; }
+            catch(android.content.ActivityNotFoundException unavailable){ /* older picker below */ }
+        }
+        Intent open=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("image/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try { startActivityForResult(open,REQ_PHOTO); }
+        catch(RuntimeException e){toast("无法打开系统相册");}
+    }
+
+    // Decode a screen preview first. A separate decode for export keeps the working
+    // copy mutable, respects EXIF and avoids scaling the preview to output resolution.
+    private Bitmap decodePhoto(Uri uri,boolean preview) throws IOException {
+        int side=preview?Math.min(2048,memoryPolicy.photoSide):memoryPolicy.photoSide;
+        long budget=preview?2_500_000L:memoryPolicy.photoPixels;
+        return ImageDecoder.decodeBitmap(ImageDecoder.createSource(getContentResolver(),uri),
+                (decoder,info,source)->{
+                    android.util.Size size=info.getSize();
+                    int[] target=Composition.decodedSize(size.getWidth(),size.getHeight(),side,budget);
+                    decoder.setTargetSize(target[0],target[1]);
+                    decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                    decoder.setTargetColorSpace(android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB));
+                    decoder.setMutableRequired(!preview);
+                });
+    }
+
+    private void beginAlbumWork() {
+        cancelCountdown();
+        if(ui.isRotationEditing())ui.showRotationControls(false,0);
+        capturing=processingPhoto=true;
+        ui.setBusy(true);
+        overlayView.setEnabled(false);
+    }
+    private void loadPhoto(Uri uri) {
+        if(capturing||uri==null||!"content".equals(uri.getScheme()))return;
+        saveTransform();
+        beginAlbumWork();
+        releaseCamera();
+        new Thread(()->{
+            try {
+                Bitmap image=decodePhoto(uri,true);
+                runOnUiThread(()->{
+                    if(destroyed||isFinishing()){image.recycle();return;}
+                    float oldRatio=frameRatio;
+                    if(!fromAlbum())albumStartLandscape=landscape;
+                    if(photoDepthActive){stopDepth();photoDepthActive=false;}
+                    albumUri=uri;
+                    albumBitmap=image;
+                    frameRatio=(float)image.getWidth()/image.getHeight();
+                    ui.photoView.setImageBitmap(image);
+                    ui.setPhotoMode(true,lite());
+                    restoreTransform(oldRatio);
+                    updatePreviewBoxSize();
+                    finishCapture();
+                    resumeAlbum();
+                });
+            } catch(Exception | OutOfMemoryError e) {
+                runOnUiThread(()->{
+                    if(destroyed)return;
+                    finishCapture();
+                    resumeAlbum();
+                    toast("照片无法读取，请换一张图片试试");
+                });
+            }
+        },"album-preview").start();
+    }
+    private void resumeAlbum(){
+        if(albumUri!=null && !destroyed && !capturing && resumed && fusionEditor==null &&
+                resultPage==null && !photoDepthActive) {
+            photoDepthActive=true;
+            depthPhoto(albumBitmap);
+        }
+    }
+
+    private void finishAlbum(){
+        if(capturing||albumUri==null)return;
+        if(overlayView.count()==0){toast("请先添加合影素材");return;}
+        beginAlbumWork();
+        final List<OverlayView.State> states=overlayView.snapshots();
+        final Uri uri=albumUri;
+        captureDepth();
+        // Keep the static, downsampled depth and reference points until the photo changes.
+        new Thread(()->{
+            Bitmap photo=null;
+            try{
+                photo=decodePhoto(uri,false);
+                if(destroyed){photo.recycle();return;}
+                finishPhoto(photo,states);
+            }catch(Exception | OutOfMemoryError e){
+                if(photo!=null && !photo.isRecycled())photo.recycle();
+                runOnUiThread(()->{
+                    if(destroyed)return;
+                    finishCapture();resumeAlbum();
+                    toast("处理照片失败，请检查原图是否可用或换一张较小的照片");
+                });
+            }
+        },"album-export").start();
+    }
+
+    private void exitAlbum(){
+        if(capturing||albumUri==null||resultPage!=null||fusionEditor!=null)return;
+        stopDepth();
+        photoDepthActive=false;
+        overlayView.clear();
+        albumUri=null;
+        albumBitmap=null;
+        ui.photoView.setImageDrawable(null);
+        frameRatio=nativePreviewRatio=CameraGeometry.frameRatio(aspectMode,landscape);
+        ui.setPhotoMode(false,lite());
+        updateAspectButton();
+        returningFromAlbum=true;
+        try { selectInitialAsset(getSharedPreferences(PREFS,MODE_PRIVATE)); }
+        finally { returningFromAlbum=false; }
+        updatePreviewBoxSize();
+        root.post(this::maybeOpenCamera);
+    }
+
+
     private void pickImage() {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
@@ -1313,6 +1491,10 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if(requestCode==REQ_PHOTO) {
+            if(resultCode==RESULT_OK&&data!=null)loadPhoto(data.getData());
+            return;
+        }
         if(requestCode!=REQ_IMPORT||resultCode!=RESULT_OK||data==null)return;
         java.util.LinkedHashSet<Uri> uris=new java.util.LinkedHashSet<>();
         if(data.getData()!=null)uris.add(data.getData());
@@ -1406,6 +1588,7 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
         if (displayManager != null) displayManager.registerDisplayListener(displayListener, mainHandler);
         updateOrientation();
         if (surfaceReady && camera == null && hasCameraPermission()) maybeOpenCamera();
+        resumeAlbum();
     }
 
     @Override
@@ -1441,7 +1624,7 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
             if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                 maybeOpenCamera();
             } else {
-                toast("需要相机权限才能合影哦");
+                toast("相机权限未开启，仍可点「相册」编辑照片");
             }
         }
     }
@@ -1466,6 +1649,10 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
     }
 
     private void releaseCamera() {
+        if(camera!=null || (photoDepthActive && destroyed)) {
+            stopDepth();
+            photoDepthActive=false;
+        }
         focusGeneration++;
         if (ui != null) ui.showFocus(0, 0, 0);
         if (camera != null) {
@@ -1483,6 +1670,7 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
     }
 
     private void maybeOpenCamera() {
+        if(fromAlbum()){resumeAlbum();return;}
         if (!resumed || destroyed || capturing || fusionEditor != null || resultPage != null || !surfaceReady || holder == null || camera != null) return;
         if (!hasCameraPermission()) return;
 
@@ -1601,6 +1789,7 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
             camera=c;attached=true;
             nativePreviewRatio=CameraGeometry.bufferRatio(ps.width,ps.height,previewDegrees);
             updateZoomUi();updatePreviewBoxSize();
+            depthCamera(c,actual,previewDegrees,isFront);
             Log.i(TAG,"camera opened "+(conservative?"compatible/default":"preferred")
                     +" preview="+ps.width+"x"+ps.height+" picture="+pic.width+"x"+pic.height);
         } finally {
@@ -1649,14 +1838,20 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
         if(quickPicker!=null)quickPicker.dismiss();
         if (nextLandscape != landscape) {
             saveTransform();
+            float previousRatio=frameRatio;
             landscape = nextLandscape;
-            frameRatio = CameraGeometry.frameRatio(aspectMode, landscape);
+            overlayView.cancelTransform();
+            if(!fromAlbum())frameRatio = CameraGeometry.frameRatio(aspectMode, landscape);
             ui.setLandscape(landscape);
-            restoreTransform();
+            if(!fromAlbum()){
+                restoreTransform(previousRatio);
+                saveTransform();
+            } else ui.setPhotoMode(true,lite());
             layoutResultBody();
             if (fusionEditor != null) fusionEditor.setLandscape(landscape);
         }
         displayDegrees = nextDegrees;
+        if(fromAlbum()){updatePreviewBoxSize();return;}
         nativePreviewRatio = frameRatio;
         updateAspectButton();
         updatePreviewBoxSize();
@@ -1707,6 +1902,7 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
                 softwareZoom = zoomRatios.get(index) / 100f;
                 updatePreviewBoxSize();
             }
+            resetDepth();
             zoomIndex = index;
             getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt(zoomKey(), zoomRatios.get(index)).apply();
         } catch (RuntimeException e) {
@@ -1785,7 +1981,7 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
     }
 
     private void switchCamera() {
-        if (capturing) return;
+        if (capturing || fromAlbum()) return;
         if (!hasCameraPermission()) {
             requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAMERA);
             return;
@@ -1801,11 +1997,15 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
     }
 
     private void setAspect(int mode) {
-        if (capturing || aspectMode == mode) return;
+        if (capturing || fromAlbum() || aspectMode == mode) return;
+        saveTransform();
+        float previousRatio=frameRatio;
         cancelCountdown();
         aspectMode = mode;
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt("aspect_mode", mode).apply();
         frameRatio = CameraGeometry.frameRatio(aspectMode, landscape);
+        restoreTransform(previousRatio);
+        saveTransform();
         updateAspectButton();
         updatePreviewBoxSize();
         if (camera != null) {
@@ -1833,6 +2033,7 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
     }
 
     private void takePhoto() {
+        if(fromAlbum()){finishAlbum();return;}
         if (cancelCountdown()) return;
         if (camera == null || capturing || timerSeconds == 0 || overlayView.getBitmap() == null) {
             captureNow(); return;
@@ -1874,6 +2075,7 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
         overlayView.setEnabled(false);
         final int generation = ++captureGeneration;
         final List<OverlayView.State> states = overlayView.snapshots();
+        captureDepth();
         final boolean mirror = isFront;
         final float outputRatio = frameRatio;
         final boolean outputLandscape = landscape;
@@ -2124,7 +2326,7 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
     final void editorFailed(){
         closeFusionEditor();
         finishCapture();
-        toast("融合编辑器初始化失败，请重拍");
+        toast("融合编辑器初始化失败，请重试");
     }
 
     final void closeFusionEditor() {
@@ -2147,10 +2349,10 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
         LinearLayout header = ui.row();
         TextView back = sheetButton("‹", 0xFFF8E3D9);
         back.setTextSize(26);
-        back.setContentDescription("返回相机");
+        back.setContentDescription(fromAlbum()?"返回编辑":"返回相机");
         back.setOnClickListener(v -> closeResult());
         header.addView(back, new LinearLayout.LayoutParams(dp(44), dp(44)));
-        TextView title = ui.text("拍摄完成", 19, CameraUi.INK, true);
+        TextView title = ui.text(fromAlbum()?"合影已保存":"拍摄完成", 19, CameraUi.INK, true);
         title.setGravity(Gravity.CENTER);
         header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         header.addView(ui.image("group"), new LinearLayout.LayoutParams(dp(110), dp(28)));
@@ -2190,9 +2392,9 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
         LinearLayout next = ui.row();
         next.setGravity(Gravity.CENTER);
         next.setBackground(ui.round(CameraUi.PEACH, 15, 0, 0));
-        next.addView(ui.image("shutter"), new LinearLayout.LayoutParams(dp(43), dp(43)));
-        next.addView(ui.text("继续拍摄", 15, CameraUi.INK, true));
-        next.setContentDescription("继续拍摄");
+        next.addView(ui.image("shutter"), new LinearLayout.LayoutParams(dp(32), dp(32)));
+        next.addView(ui.text(fromAlbum()?"继续编辑":"继续拍摄", 15, CameraUi.INK, true));
+        next.setContentDescription(fromAlbum()?"继续编辑":"继续拍摄");
         next.setOnClickListener(v -> closeResult());
         LinearLayout.LayoutParams nextLp = new LinearLayout.LayoutParams(0, dp(52), 1.3f);
         nextLp.leftMargin = dp(11);
@@ -2211,7 +2413,7 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
         resultBody.setOrientation(landscape ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         if (landscape) {
             resultBody.addView(resultFrame, new LinearLayout.LayoutParams(0, -1, 1));
-            LinearLayout.LayoutParams side = new LinearLayout.LayoutParams(dp(245), -1);
+            LinearLayout.LayoutParams side = new LinearLayout.LayoutParams(dp(Math.min(228,Math.max(194,getResources().getConfiguration().screenWidthDp/4))), -1);
             side.leftMargin = dp(12);
             resultBody.addView(resultSidebar, side);
         } else {
@@ -2242,8 +2444,12 @@ public abstract class CameraActivity extends Activity implements SurfaceHolder.C
 
     @Override public void onBackPressed() {
         if (cancelCountdown()) return;
+        if(capturing)return;
         if (fusionEditor != null) fusionEditor.confirmRetake();
         else if (resultPage != null) closeResult();
+        else if (cancelReferencePick()) return;
+        else if (ui.isRotationEditing())ui.showRotationControls(false,0);
+        else if (fromAlbum())exitAlbum();
         else super.onBackPressed();
     }
 }

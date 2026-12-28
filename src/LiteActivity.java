@@ -14,8 +14,10 @@ public final class LiteActivity extends CameraActivity {
         int width=photo.getWidth(),height=photo.getHeight();
         Canvas canvas=new Canvas(photo);
         Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-        for(OverlayView.State state:states)
-            OverlayView.drawState(canvas,state,width,height,paint);
+        try(ExportLayers export=new ExportLayers(states,width)){
+            for(OverlayView.State state:export.states)
+                OverlayView.drawState(canvas,state,width,height,paint);
+        }
 
         Uri uri=saveBitmap(photo);
         Bitmap preview=null;

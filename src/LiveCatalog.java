@@ -11,6 +11,7 @@ final class LiveCatalog {
         }
     }
     private static final HashMap<String,Entry> entries=new HashMap<>();
+    private static final String TRIO="乃琳、嘉然、贝拉", DUO="乃琳和贝拉";
     static {
         entries.put("live01.png",new Entry("乃琳","举杯相邀","nailin","美食",3));
         entries.put("live02.png",new Entry("乃琳","紫藤花舞","nailin","旅游",6));
@@ -54,14 +55,55 @@ final class LiveCatalog {
         entries.put("full05.png",new Entry("心宜","交叉站姿","xinyi","旅游",40));
         entries.put("sinuo07.png",new Entry("思诺","举起猫爪","sinuo","日常",41));
         entries.put("full07.png",new Entry("心宜和思诺","并肩抬腿","group","旅游",42));
+        // Keep existing IDs and ordering. Each multi-person pose is a single layer.
+        entries.put("n01.png",new Entry("乃琳","红衣指路","nailin","旅游",43));
+        entries.put("j01.png",new Entry("嘉然","闭眼迎风","diana","旅游",44));
+        entries.put("b01.png",new Entry("贝拉","白羽回眸","bella","日常",45));
+        entries.put("g02.png",new Entry(TRIO,"海边合影","group","旅游",46));
+        entries.put("n02.png",new Entry("乃琳","眨眼提醒","nailin","美食",47));
+        entries.put("j04.png",new Entry("嘉然","甜品师眯笑","diana","美食",48));
+        entries.put("b02.png",new Entry("贝拉","樱花背影","bella","旅游",49));
+        entries.put("n03.png",new Entry("乃琳","小狗招手","nailin","日常",50));
+        entries.put("j03.png",new Entry("嘉然","合掌望春","diana","旅游",51));
+        entries.put("b03.png",new Entry("贝拉","扶帽问好","bella","旅游",52));
+        entries.put("g01.png",new Entry(TRIO,"三人叠叠乐","group","日常",53));
+        entries.put("n04.png",new Entry("乃琳","蝶影问好","nailin","日常",54));
+        entries.put("j02.png",new Entry("嘉然","举槌敲锣","diana","日常",55));
+        entries.put("b04.png",new Entry("贝拉","墨镜侧身","bella","旅游",56));
+        entries.put("g03.png",new Entry(DUO,"狐狸与兔子","group","日常",57));
+        entries.put("n05.png",new Entry("乃琳","海风星光","nailin","旅游",58));
+        entries.put("j05.png",new Entry("嘉然","轻盈抬脚","diana","旅游",59));
+        entries.put("b05.png",new Entry("贝拉","捂脸害羞","bella","日常",60));
+        entries.put("n06.png",new Entry("乃琳","礼帽邀约","nailin","日常",61));
+        entries.put("j06.png",new Entry("嘉然","吊椅小憩","diana","美食",62));
+        entries.put("b06.png",new Entry("贝拉","紫裙猫耳","bella","日常",63));
+        entries.put("g04.png",new Entry(TRIO,"夕阳下起跳","group","旅游",64));
     }
     static boolean matchesMember(String label,String member) {
-        return label.equals(member) || ("心宜和思诺".equals(member)
-                && ("心宜".equals(label) || "思诺".equals(label)));
+        if(label.equals(member))return true;
+        if(TRIO.equals(member)||DUO.equals(member))
+            return "乃琳".equals(label)||"贝拉".equals(label)||(TRIO.equals(member)&&"嘉然".equals(label));
+        return "心宜和思诺".equals(member)&&("心宜".equals(label)||"思诺".equals(label));
+    }
+    static boolean group(String id){
+        Entry e=id!=null&&id.startsWith("b:")?lookup(id.substring(2)):null;
+        return e!=null&&"group".equals(e.icon);
     }
     static boolean fullLength(String id){
         return "b:live02.png".equals(id)||"b:live08.png".equals(id)||"b:live09.png".equals(id)
+                ||"b:j01.png".equals(id)||"b:j05.png".equals(id)||"b:b05.png".equals(id)||"b:g04.png".equals(id)
                 ||(id!=null && id.startsWith("b:full") && lookup(id.substring(2))!=null);
+    }
+    static boolean grounded(String id){
+        return fullLength(id)&&!"b:full03.png".equals(id)&&!"b:g04.png".equals(id);
+    }
+    static float initialWidth(String id,float frameRatio,float aspect){
+        float width=group(id)?.94f:.72f;
+        // The source frames for these poses contain smaller subjects. Start farther away.
+        float height=.85f;
+        if("b:g04.png".equals(id))height=.54f;
+        if("b:b04.png".equals(id)||"b:b05.png".equals(id))height=.63f;
+        return Math.min(width,height/Math.max(.0001f,frameRatio*aspect));
     }
     static boolean atTable(String id){
         return id!=null && id.startsWith("b:") && "同桌".equals(scene(id.substring(2)));

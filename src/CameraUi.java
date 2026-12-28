@@ -30,7 +30,7 @@ import java.io.InputStream;
 import java.util.HashMap;
 import java.util.Map;
 
-/** The camera's themed views. Camera and image composition remain in MainActivity. */
+/** Camera and album share the same preview surface, layer controls and action bar. */
 final class CameraUi {
     static final int PAPER = 0xFFFFF7EC;
     static final int INK = 0xFF4B414B;
@@ -49,6 +49,8 @@ final class CameraUi {
         void settings();
         void library();
         void quickAdd();
+        void choosePhoto();
+        void exitPhoto();
         void switchLens();
         void capture();
         void previewSizeChanged();
@@ -64,11 +66,15 @@ final class CameraUi {
     final FrameLayout previewFrame;
     final FrameLayout previewBox;
     final SurfaceView surfaceView;
+    final ImageView photoView;
     final OverlayView overlayView;
     final View shutter;
     private final TextView ratio34;
     private final TextView ratio916;
-    private final TextView lensTag, zoomShortcut;
+    private final TextView lensTag, zoomShortcut, title, photoGrid, change;
+    private final LinearLayout lens, gallery, fans, secondRow, assetInfo, depthStrip;
+    private final View flip, reset, settings, add;
+    private final FrameLayout candy;
     private final TextView assetName;
     private final TextView assetSubtitle;
     private final ImageView assetIcon;
@@ -77,11 +83,12 @@ final class CameraUi {
     private final TextView hint, timerButton, gridButton, zoomLabel, countdown;
     private final SeekBar zoomBar,rotationBar;
     private final LinearLayout zoomNormal,rotationControls;
-    private final TextView rotationLabel,rotateShortcut;
-    private boolean editingRotation,updatingRotation;
+    private final TextView rotationLabel, rotateShortcut, minus, plus, upright, done, one, zoomDone;
+    private boolean editingRotation, updatingRotation, editingZoom, photo, lite, front;
     private final Corners corners;
     private final ScrollView landscapeRail;
-    private final LinearLayout railContent;
+    private final LinearLayout railContent, rail;
+    private int layerCount, toolsHeight, rowHeight, deckHeight;
     private boolean updatingZoom;
     private boolean landscape;
     private final Map<String, Bitmap> icons = new HashMap<>();
@@ -100,20 +107,23 @@ final class CameraUi {
 
         header = row();
         header.setPadding(dp(5), 0, dp(2), 0);
-        TextView title = text("一个魂儿相机", 19, INK, true);
+        title = text("一个魂儿相机", 17, INK, true);
         title.setMaxLines(1);
         title.setEllipsize(TextUtils.TruncateAt.END);
         header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        fans = row();
         for (String fan : new String[]{"bella","diana","nailin","xinyi","sinuo"})
-            header.addView(image("fan_"+fan), new LinearLayout.LayoutParams(dp(25), dp(28)));
+            fans.addView(image("fan_"+fan), new LinearLayout.LayoutParams(dp(24), dp(27)));
+        header.addView(fans, new LinearLayout.LayoutParams(-2,-1));
+        depthStrip = row();
+        depthStrip.setGravity(Gravity.CENTER);
         header.setVisibility(View.GONE);
-        content.addView(header, new LinearLayout.LayoutParams(-1, dp(40)));
         tools = row();
-        tools.setPadding(dp(3), 0, dp(3), 0);
-        FrameLayout candy = new FrameLayout(activity);
+        secondRow = row();
+        candy = new FrameLayout(activity);
         candy.addView(new CandyBackground(activity), new FrameLayout.LayoutParams(-1, -1));
         LinearLayout segments = row();
-        segments.setPadding(dp(15), dp(6), dp(15), dp(6));
+        segments.setPadding(dp(11), dp(4), dp(11), dp(4));
         ratio34 = text("3:4", 13, INK, true);
         ratio916 = text("9:16", 13, INK, true);
         ratio34.setGravity(Gravity.CENTER);
@@ -125,29 +135,22 @@ final class CameraUi {
         segments.addView(ratio34, new LinearLayout.LayoutParams(0, -1, 1));
         segments.addView(ratio916, new LinearLayout.LayoutParams(0, -1, 1));
         candy.addView(segments, new FrameLayout.LayoutParams(-1, -1));
-        tools.addView(candy, new LinearLayout.LayoutParams(dp(122), dp(44)));
-        tools.addView(iconKey("flip", "翻转", 29, 11, actions::flip), new LinearLayout.LayoutParams(0,-1,1));
-        tools.addView(iconKey("reset", "重置", 29, 11, actions::reset), new LinearLayout.LayoutParams(0,-1,1));
-        tools.addView(iconKey("settings", "设置", 29, 11, actions::settings), new LinearLayout.LayoutParams(0,-1,1));
-        content.addView(tools, new LinearLayout.LayoutParams(-1, dp(52)));
+        photoGrid = compactButton("网格 关", actions::toggleGrid);
+        gallery = (LinearLayout)iconKey("album", "相册", 26, 11, actions::choosePhoto);
+        flip = iconKey("flip", "翻转", 26, 11, actions::flip);
+        reset = iconKey("reset", "重置", 26, 11, actions::reset);
+        settings = iconKey("settings", "设置", 26, 11, actions::settings);
         extra = row();
         timerButton = compactButton("倒计时 关", actions::cycleTimer);
         gridButton = compactButton("网格 关", actions::toggleGrid);
-        extra.addView(timerButton, new LinearLayout.LayoutParams(0, dp(40), 1));
-        LinearLayout.LayoutParams gridLp = new LinearLayout.LayoutParams(0, dp(40), 1);
-        gridLp.leftMargin = dp(8);
-        extra.addView(gridButton, gridLp);
         zoomShortcut = compactButton("变焦 1×", () -> showZoom());
-        LinearLayout.LayoutParams zlp=new LinearLayout.LayoutParams(0,dp(40),1);
-        zlp.leftMargin=dp(8);
-        extra.addView(zoomShortcut,zlp);
+        zoomShortcut.setBackground(round(LAVENDER,12,0,0));
         zoomRow = row();
         zoomRow.addView(extra,new LinearLayout.LayoutParams(-1,-1));
         zoomNormal=row();
         zoomNormal.setVisibility(View.GONE);
         zoomRow.addView(zoomNormal,new LinearLayout.LayoutParams(-1,-1));
         zoomLabel = text("镜头 1.0×", 13, INK, true);
-        zoomLabel.setMinWidth(dp(51));
         zoomLabel.setGravity(Gravity.CENTER);
         zoomBar = new SeekBar(activity);
         tint(zoomBar);
@@ -160,17 +163,11 @@ final class CameraUi {
                 if (fromUser && !updatingZoom) actions.changeZoom(progress);
             }
         });
-        zoomNormal.addView(zoomLabel, new LinearLayout.LayoutParams(-2, -2));
-        zoomNormal.addView(zoomBar, new LinearLayout.LayoutParams(0, dp(40), 1));
-        TextView one = compactButton("1×", () -> actions.changeZoom(0));
-        zoomNormal.addView(one, new LinearLayout.LayoutParams(dp(48), dp(40)));
-        zoomNormal.addView(compactButton("完成", () -> showRotationControls(false,0)),
-                new LinearLayout.LayoutParams(dp(54),dp(40)));
+        one = compactButton("1×", () -> actions.changeZoom(0));
+        zoomDone = compactButton("完成", () -> showRotationControls(false,0));
         rotationControls=row();
         rotationLabel=text("0°",13,INK,true);rotationLabel.setGravity(Gravity.CENTER);
-        rotationControls.addView(rotationLabel,new LinearLayout.LayoutParams(dp(43),dp(36)));
-        TextView minus=compactButton("−1°",()->changeRotationBy(-1,actions));
-        rotationControls.addView(minus,new LinearLayout.LayoutParams(dp(35),dp(36)));
+        minus=compactButton("−1°",()->changeRotationBy(-1,actions));
         rotationBar=new SeekBar(activity);tint(rotationBar);rotationBar.setMax(360);rotationBar.setProgress(180);
         rotationBar.setContentDescription("当前素材旋转角度");
         rotationBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
@@ -181,13 +178,9 @@ final class CameraUi {
                 if(user&&!updatingRotation)actions.changeRotation(value-180);
             }
         });
-        rotationControls.addView(rotationBar,new LinearLayout.LayoutParams(0,dp(40),1));
-        TextView plus=compactButton("+1°",()->changeRotationBy(1,actions));
-        rotationControls.addView(plus,new LinearLayout.LayoutParams(dp(35),dp(36)));
-        TextView upright=compactButton("回正",()->actions.changeRotation(0));
-        rotationControls.addView(upright,new LinearLayout.LayoutParams(dp(43),dp(36)));
-        TextView done=compactButton("完成",actions::rotate);
-        rotationControls.addView(done,new LinearLayout.LayoutParams(dp(43),dp(36)));
+        plus=compactButton("+1°",()->changeRotationBy(1,actions));
+        upright=compactButton("回正",()->actions.changeRotation(0));
+        done=compactButton("完成",actions::rotate);
         rotationControls.setVisibility(View.GONE);
         zoomRow.addView(rotationControls,new LinearLayout.LayoutParams(-1,-1));
 
@@ -210,6 +203,11 @@ final class CameraUi {
         surfaceView = new SurfaceView(activity);
         surfaceView.setZOrderOnTop(false);
         previewBox.addView(surfaceView, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+        photoView = new ImageView(activity);
+        photoView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        photoView.setVisibility(View.GONE);
+        photoView.setContentDescription("相册底图");
+        previewBox.addView(photoView, new FrameLayout.LayoutParams(-1, -1));
         overlayView = new OverlayView(activity);
         previewBox.addView(overlayView, new FrameLayout.LayoutParams(-1, -1));
         corners = new Corners(activity);
@@ -229,31 +227,20 @@ final class CameraUi {
         });
 
         active = row();
-        active.setPadding(dp(7), dp(3), dp(10), dp(3));
         active.setBackground(round(LAVENDER, 19, 0xFFFFF7FF, 1));
         assetIcon = image("fan_nailin");
-        active.addView(assetIcon, new LinearLayout.LayoutParams(dp(33), dp(33)));
-        LinearLayout assetInfo = new LinearLayout(activity);
-        assetInfo.setOrientation(LinearLayout.HORIZONTAL);
-        assetInfo.setPadding(dp(7), 0, dp(6), 0);
+        assetInfo = row();
         assetName = text("乃琳 · 夏日冰淇淋", 13, 0xFF5B506B, true);
         assetName.setMaxLines(1);
         assetName.setEllipsize(TextUtils.TruncateAt.END);
         assetSubtitle = text("", 11, MUTED, false);
-        assetInfo.addView(assetName);
-        active.addView(assetSubtitle, new LinearLayout.LayoutParams(-2,-2));
-        active.addView(assetInfo, new LinearLayout.LayoutParams(0, -2, 1));
+        assetSubtitle.setSingleLine();
         rotateShortcut=text("旋转",13,0xFF75617F,true);
         rotateShortcut.setGravity(Gravity.CENTER);
-        rotateShortcut.setPadding(dp(8),0,dp(8),0);
         rotateShortcut.setOnClickListener(v->actions.rotate());
-        active.addView(rotateShortcut,new LinearLayout.LayoutParams(-2,dp(44)));
-        TextView change = text("素材库 ›", 13, 0xFF75617F, true);
-        active.addView(change, new LinearLayout.LayoutParams(-2, -2));
+        change = text("素材库 ›", 13, 0xFF75617F, true);
         active.setContentDescription("管理多成员合影素材");
         active.setOnClickListener(v -> actions.library());
-        content.addView(active,new LinearLayout.LayoutParams(-1,dp(44)));
-        content.addView(zoomRow,new LinearLayout.LayoutParams(-1,dp(44)));
         deck = row();
         deck.setGravity(Gravity.CENTER);
         deck.setPadding(dp(7), dp(2), dp(7), dp(3));
@@ -262,24 +249,28 @@ final class CameraUi {
         deckBg.setCornerRadius(dp(25));
         deckBg.setStroke(dp(1), 0xFFFFF9F2);
         deck.setBackground(deckBg);
-        View library = iconKey("library", "＋ 添加", 44, 12, actions::quickAdd);
-        shutter = iconKey("shutter", "拍照", 55, 11, actions::capture);
-        LinearLayout lens = (LinearLayout) iconKey("switch", "切换镜头", 44, 12, actions::switchLens);
+        add = iconKey("library", "＋ 添加", 40, 12, actions::quickAdd);
+        shutter = iconKey("shutter", "拍照", 48, 12, actions::capture);
+        lens = (LinearLayout) iconKey("switch", "切换镜头", 40, 12,
+                () -> { if (photo) actions.exitPhoto(); else actions.switchLens(); });
         lensTag = (TextView) lens.getChildAt(1);
-        deck.addView(library, new LinearLayout.LayoutParams(0,-1,1));
+        deck.addView(add, new LinearLayout.LayoutParams(0,-1,1));
         deck.addView(shutter, new LinearLayout.LayoutParams(0,-1,1.1f));
         deck.addView(lens, new LinearLayout.LayoutParams(0,-1,1));
-        content.addView(deck, new LinearLayout.LayoutParams(-1,dp(82)));
         hint = text("单指拖动 · 双指缩放旋转 · × 移除", 11, MUTED, false);
         hint.setGravity(Gravity.CENTER);
         hint.setVisibility(View.GONE);
-        content.addView(hint,new LinearLayout.LayoutParams(-1,dp(22)));
+        rail = new LinearLayout(activity);
+        rail.setOrientation(LinearLayout.VERTICAL);
         landscapeRail = new ScrollView(activity);
         landscapeRail.setFillViewport(true);
         landscapeRail.setVerticalScrollBarEnabled(false);
         railContent = new LinearLayout(activity);
         railContent.setOrientation(LinearLayout.VERTICAL);
+        railContent.setGravity(Gravity.CENTER_VERTICAL);
         landscapeRail.addView(railContent, new ScrollView.LayoutParams(-1, -2));
+        rail.addView(landscapeRail, new LinearLayout.LayoutParams(-1, 0, 1));
+        arrangeControls();
         activity.setContentView(root);
         setAspect(0);
     }
@@ -292,56 +283,219 @@ final class CameraUi {
         return button;
     }
 
+    private static void detach(View... controls) {
+        for (View child : controls) {
+            ViewGroup parent = (ViewGroup) child.getParent();
+            if (parent != null) parent.removeView(child);
+        }
+    }
+
+    private static LinearLayout.LayoutParams slot() {
+        return new LinearLayout.LayoutParams(0, -1, 1f);
+    }
+
+    private void smallText(TextView v, int max) {
+        v.setMaxLines(1);
+        v.setAutoSizeTextTypeUniformWithConfiguration(9, max, 1, TypedValue.COMPLEX_UNIT_SP);
+    }
+
+    // Depth status stays outside the picture and cannot steal a drag or a delete tap.
+    void attachDepthControls(TextView reference, TextView size) {
+        depthStrip.addView(reference, new LinearLayout.LayoutParams(0, -1, 1.45f));
+        LinearLayout.LayoutParams right = slot();
+        right.leftMargin = dp(4);
+        depthStrip.addView(size, right);
+        arrangeControls();
+    }
+
     void setLandscape(boolean landscape) {
         if (this.landscape == landscape) return;
         this.landscape = landscape;
-        View[] panel = {header, tools, active, zoomRow, deck, hint};
-        for (View child : panel) {
-            ViewGroup parent = (ViewGroup) child.getParent();
-            if (parent != null) parent.removeView(child);
+        arrangeControls();
+    }
+
+    private void arrangeControls() {
+        // Re-parent the controls only. Reattaching SurfaceView would restart the camera.
+        detach(header, tools, secondRow, depthStrip, active, zoomRow, deck, hint, rail);
+        detach(candy, photoGrid, settings, gallery, flip, reset);
+        boolean full = depthStrip.getChildCount() > 0;
+        android.content.res.Configuration config = activity.getResources().getConfiguration();
+        boolean tablet = config.smallestScreenWidthDp >= 600;
+        boolean shortScreen = config.screenHeightDp < (landscape ? 318 : 640);
+        toolsHeight = dp(shortScreen ? 42 : 46);
+        rowHeight = dp(shortScreen ? 38 : 42);
+        deckHeight = dp(shortScreen ? 62 : landscape ? 68 : 72);
+        int width = config.screenWidthDp;
+        int railWidth = tablet ? Math.min(218, Math.max(180, width/5))
+                : Math.min(156, Math.max(144, width * 19 / 100));
+        int first = landscape ? dp(railWidth - 42) : dp(Math.min(124, Math.max(96, width / 3)));
+        tools.addView(candy, new LinearLayout.LayoutParams(first, dp(40)));
+        tools.addView(photoGrid, new LinearLayout.LayoutParams(first, dp(36)));
+        for (View v : new View[]{gallery, flip, reset}) (landscape ? secondRow : tools).addView(v,slot());
+        tools.addView(settings, slot());
+        ratio34.setText(landscape ? "4:3" : "3:4");
+        ratio916.setText(landscape ? "16:9" : "9:16");
+        for (TextView t : new TextView[]{ratio34, ratio916}) {
+            t.setContentDescription("画幅 " + t.getText());
+            smallText(t, 13);
         }
         if (landscape) {
             content.setOrientation(LinearLayout.HORIZONTAL);
             previewHost.setLayoutParams(new LinearLayout.LayoutParams(0, -1, 1));
-            int panelWidth = Math.min(320, Math.max(276, activity.getResources().getConfiguration().screenWidthDp * 40 / 100));
-            LinearLayout.LayoutParams railLp = new LinearLayout.LayoutParams(dp(panelWidth), -1);
-            railLp.leftMargin = dp(8);
-            content.addView(landscapeRail, railLp);
-            int[] heights = {40, 52, 44, 44, 82, 22};
-            for (int i = 0; i < panel.length; i++) {
-                railContent.addView(panel[i], new LinearLayout.LayoutParams(-1, dp(heights[i])));
-            }
+            LinearLayout.LayoutParams side = new LinearLayout.LayoutParams(dp(railWidth), -1);
+            side.leftMargin = dp(5);
+            content.addView(rail, side);
+            railContent.addView(tools, new LinearLayout.LayoutParams(-1, toolsHeight));
+            railContent.addView(secondRow, new LinearLayout.LayoutParams(-1, toolsHeight));
+            if (full) railContent.addView(depthStrip, new LinearLayout.LayoutParams(-1, rowHeight));
+            railContent.addView(active, new LinearLayout.LayoutParams(-1, toolsHeight));
+            railContent.addView(zoomRow, new LinearLayout.LayoutParams(-1, rowHeight));
+            // Even in a very short split-screen window the shutter never scrolls away.
+            rail.addView(deck, new LinearLayout.LayoutParams(-1, deckHeight));
+            landscapeRail.scrollTo(0,0);
         } else {
-            content.removeView(landscapeRail);
             content.setOrientation(LinearLayout.VERTICAL);
             previewHost.setLayoutParams(new LinearLayout.LayoutParams(-1, 0, 1));
-            content.addView(header,0,new LinearLayout.LayoutParams(-1,dp(40)));
-            content.addView(tools,1,new LinearLayout.LayoutParams(-1,dp(52)));
-
-            content.addView(active,new LinearLayout.LayoutParams(-1,dp(44)));
-            content.addView(zoomRow,new LinearLayout.LayoutParams(-1,dp(44)));
-            content.addView(deck,new LinearLayout.LayoutParams(-1,dp(82)));
-            content.addView(hint,new LinearLayout.LayoutParams(-1,dp(22)));
+            fans.setVisibility(full ? View.GONE : View.VISIBLE);
+            smallText(title, full ? 16 : 18);
+            if (full) header.addView(depthStrip, new LinearLayout.LayoutParams(
+                    dp(Math.max(134, Math.min(214, width * 55 / 100))), rowHeight-dp(2)));
+            header.setVisibility(full ? View.VISIBLE : View.GONE);
+            content.addView(header,0,new LinearLayout.LayoutParams(-1,rowHeight));
+            content.addView(tools,1,new LinearLayout.LayoutParams(-1,toolsHeight));
+            content.addView(active,new LinearLayout.LayoutParams(-1,rowHeight));
+            content.addView(zoomRow,new LinearLayout.LayoutParams(-1,rowHeight));
+            content.addView(deck,new LinearLayout.LayoutParams(-1,deckHeight));
+            content.addView(hint,new LinearLayout.LayoutParams(-1,dp(20)));
         }
-        header.setVisibility(landscape ? View.VISIBLE : View.GONE);
-        hint.setVisibility(landscape ? View.VISIBLE : View.GONE);
-        ratio34.setText(landscape ? "4:3" : "3:4");
-        ratio916.setText(landscape ? "16:9" : "9:16");
-        ratio34.setContentDescription("画幅 " + ratio34.getText());
-        ratio916.setContentDescription("画幅 " + ratio916.getText());
+        depthStrip.setPadding(0, dp(1), 0, dp(1));
+        arrangeSelection();
+        arrangeSliders();
+        deck.setPadding(dp(landscape?1:7), dp(2), dp(landscape?1:7), dp(2));
+        for (View key : new View[]{add, shutter, lens}) {
+            int size = dp(key==shutter ? (shortScreen?41:landscape?45:48) : (landscape?35:40));
+            LinearLayout button = (LinearLayout)key;
+            button.getChildAt(0).setLayoutParams(new LinearLayout.LayoutParams(size,size));
+            smallText((TextView)button.getChildAt(1), landscape ? 11 : 12);
+        }
+        updatePanel();
+    }
+
+    private void arrangeSelection() {
+        active.removeAllViews();
+        assetInfo.removeAllViews();
+        active.setPadding(dp(landscape?4:8),0,dp(landscape?2:10),0);
+        assetInfo.setOrientation(landscape ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        assetInfo.setGravity(Gravity.CENTER_VERTICAL);
+        assetInfo.setPadding(dp(landscape?2:6),0,dp(2),0);
+        assetName.setTextSize(landscape ? 11 : 13);
+        assetName.setMaxLines(1);
+        active.addView(assetIcon, new LinearLayout.LayoutParams(dp(landscape?23:32),dp(landscape?23:32)));
+        assetInfo.addView(assetName,landscape ? new LinearLayout.LayoutParams(-1,-2)
+                : new LinearLayout.LayoutParams(0,-2,1));
+        if (landscape) assetInfo.addView(assetSubtitle, new LinearLayout.LayoutParams(-1,dp(16)));
+        else active.addView(assetSubtitle, new LinearLayout.LayoutParams(-2,-2));
+        active.addView(assetInfo, slot());
+        smallText(rotateShortcut, landscape ? 12 : 13);
+        active.addView(rotateShortcut,new LinearLayout.LayoutParams(dp(landscape?38:49),-1));
+        if (!landscape) active.addView(change,new LinearLayout.LayoutParams(-2,-2));
+        updateLayerCount();
+    }
+
+    private void updateLayerCount() {
+        String count = layerCount > 0 ? layerCount+" 层" : "";
+        assetSubtitle.setText(landscape ? (layerCount > 0 ? count+" · " : "")+"素材库 ›" : " "+count);
+    }
+
+    private void arrangeSliders() {
+        extra.removeAllViews();
+        for(TextView key : new TextView[]{timerButton, gridButton, zoomShortcut}) {
+            smallText(key,12);
+            LinearLayout.LayoutParams lp = slot();
+            lp.topMargin = lp.bottomMargin = dp(2);
+            lp.leftMargin = key==timerButton?0:dp(landscape?3:6);
+            extra.addView(key, lp);
+        }
+        detach(zoomLabel, one, zoomDone, zoomBar, rotationLabel, minus, plus, rotationBar, upright, done);
+        zoomNormal.removeAllViews();
+        rotationControls.removeAllViews();
+        for (LinearLayout controls : new LinearLayout[]{zoomNormal, rotationControls}) {
+            controls.setOrientation(landscape?LinearLayout.VERTICAL:LinearLayout.HORIZONTAL);
+        }
+        if (landscape) {
+            // A full-width slider and a second row of keys in place of the secondary tools.
+            LinearLayout zoomOptions = row(), angle = row(), fine = row();
+            zoomOptions.addView(zoomLabel,slot());
+            zoomOptions.addView(one,slot());
+            zoomOptions.addView(zoomDone,slot());
+            zoomNormal.addView(zoomBar,new LinearLayout.LayoutParams(-1,0,1));
+            zoomNormal.addView(zoomOptions,new LinearLayout.LayoutParams(-1,0,1));
+            angle.addView(rotationLabel,new LinearLayout.LayoutParams(dp(40),-1));
+            angle.addView(rotationBar,slot());
+            for (TextView v : new TextView[]{minus,upright,plus}) fine.addView(v,slot());
+            rotationControls.addView(angle,new LinearLayout.LayoutParams(-1,0,1));
+            rotationControls.addView(fine,new LinearLayout.LayoutParams(-1,0,1));
+        } else {
+            zoomNormal.addView(zoomLabel, new LinearLayout.LayoutParams(dp(52),-1));
+            zoomNormal.addView(zoomBar,slot());
+            zoomNormal.addView(one,new LinearLayout.LayoutParams(dp(46),-1));
+            zoomNormal.addView(zoomDone,new LinearLayout.LayoutParams(dp(50),-1));
+            rotationControls.addView(rotationLabel,new LinearLayout.LayoutParams(dp(42),-1));
+            rotationControls.addView(minus,new LinearLayout.LayoutParams(dp(36),-1));
+            rotationControls.addView(rotationBar,slot());
+            rotationControls.addView(plus,new LinearLayout.LayoutParams(dp(36),-1));
+            rotationControls.addView(upright,new LinearLayout.LayoutParams(dp(43),-1));
+            rotationControls.addView(done,new LinearLayout.LayoutParams(dp(43),-1));
+        }
+    }
+
+    private void updatePanel() {
+        boolean adjusting = editingRotation || editingZoom;
+        candy.setVisibility(photo ? View.GONE : View.VISIBLE);
+        photoGrid.setVisibility(photo ? View.VISIBLE : View.GONE);
+        tools.setVisibility(!landscape && photo && adjusting ? View.GONE : View.VISIBLE);
+        secondRow.setVisibility(adjusting ? View.GONE : View.VISIBLE);
+        zoomRow.setVisibility(photo && !adjusting ? View.GONE : View.VISIBLE);
+        int height = landscape && adjusting ? rowHeight + toolsHeight : photo ? toolsHeight : rowHeight;
+        LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams)zoomRow.getLayoutParams();
+        if (lp.height != height) { lp.height=height; zoomRow.setLayoutParams(lp); }
+        extra.setVisibility(adjusting ? View.GONE : View.VISIBLE);
+        zoomNormal.setVisibility(editingZoom ? View.VISIBLE : View.GONE);
+        rotationControls.setVisibility(editingRotation ? View.VISIBLE : View.GONE);
+        rotateShortcut.setText(editingRotation?"完成":"旋转");
+        setLens(front,0);
+    }
+
+    void setPhotoMode(boolean active, boolean lite) {
+        this.photo = active;
+        this.lite = lite;
+        photoView.setVisibility(active ? View.VISIBLE : View.GONE);
+        surfaceView.setVisibility(active ? View.GONE : View.VISIBLE);
+        previewFrame.setClipToOutline(!active);
+        previewBox.setClipToOutline(!active);
+        previewBox.setBackground(active ? new android.graphics.drawable.ColorDrawable(Color.BLACK)
+                : round(Color.BLACK,21,0,0));
+        corners.photo = active;
+        corners.focusState = 0;
+        corners.invalidate();
+        title.setText(active?"相册编辑":"一个魂儿相机");
+        ((TextView)gallery.getChildAt(1)).setText(active?"换图":"相册");
+        gallery.setContentDescription(active?"更换相册照片":"从相册选择照片");
+        setCountdown(0);
+        showRotationControls(false,0);
     }
 
     private void showZoom() {
-        extra.setVisibility(View.GONE);
-        zoomNormal.setVisibility(View.VISIBLE);
+        if (photo) return;
+        editingZoom=true;
+        editingRotation=false;
+        updatePanel();
     }
     boolean isRotationEditing(){return editingRotation;}
     void showRotationControls(boolean show,float angle){
         editingRotation=show;
-        extra.setVisibility(show?View.GONE:View.VISIBLE);
-        zoomNormal.setVisibility(View.GONE);
-        rotationControls.setVisibility(show?View.VISIBLE:View.GONE);
-        rotateShortcut.setText(show?"完成":"旋转");
+        editingZoom=false;
+        updatePanel();
         if(show)setRotationAngle(angle);
     }
     void setRotationAngle(float angle){
@@ -362,8 +516,8 @@ final class CameraUi {
         zoomBar.setProgress(index);
         zoomBar.setEnabled(enabled);
         zoomLabel.setText(String.format(java.util.Locale.US, "%.1f×", ratio));
-        zoomShortcut.setText(String.format(java.util.Locale.US,"变焦 %.1f×",ratio));
-        zoomShortcut.setBackground(round(LAVENDER,14,0,0));
+        zoomShortcut.setText(String.format(java.util.Locale.US,landscape?"%.1f×":"变焦 %.1f×",ratio));
+        zoomShortcut.setContentDescription("镜头变焦 "+zoomLabel.getText());
         zoomShortcut.setEnabled(enabled);
         zoomShortcut.setAlpha(enabled?1f:.5f);
         updatingZoom = false;
@@ -371,9 +525,11 @@ final class CameraUi {
 
     void setGrid(boolean enabled) {
         gridButton.setBackground(round(enabled?LAVENDER:0xFFFFE5DC,12,0,0));
+        photoGrid.setBackground(round(enabled?LAVENDER:PINK,13,0,0));
         corners.grid = enabled;
         corners.invalidate();
         gridButton.setText(enabled ? "网格 开" : "网格 关");
+        photoGrid.setText(gridButton.getText());
     }
 
     void setTimer(int seconds) {
@@ -384,8 +540,9 @@ final class CameraUi {
     void setCountdown(int seconds) {
         countdown.setText(String.valueOf(seconds));
         countdown.setVisibility(seconds > 0 ? View.VISIBLE : View.GONE);
-        shutter.setContentDescription(seconds > 0 ? "取消倒计时" : "拍照");
-        ((TextView) ((LinearLayout) shutter).getChildAt(1)).setText(seconds > 0 ? "取消" : "拍照");
+        String action = photo ? (lite ? "保存" : "完成") : "拍照";
+        shutter.setContentDescription(seconds > 0 ? "取消倒计时" : action);
+        ((TextView) ((LinearLayout) shutter).getChildAt(1)).setText(seconds > 0 ? "取消" : action);
     }
 
     void showFocus(float x, float y, int state) {
@@ -451,7 +608,7 @@ final class CameraUi {
         key.setOrientation(LinearLayout.VERTICAL);
         key.setGravity(Gravity.CENTER);
         key.setPadding(dp(1), dp(1), dp(1), dp(1));
-        ImageView icon = image(name);
+        View icon = "album".equals(name) ? new AlbumIcon(activity) : image(name);
         key.addView(icon, new LinearLayout.LayoutParams(dp(imageDp), dp(imageDp)));
         TextView caption = text(label, labelSp, INK, true);
         caption.setGravity(Gravity.CENTER);
@@ -479,7 +636,8 @@ final class CameraUi {
     void setAsset(String name,String icon,boolean imported,int count) {
         assetName.setText(name);
         assetIcon.setImageBitmap(bitmap(icon));
-        assetSubtitle.setText(count>0 ? "  "+count+" 层" : "");
+        layerCount = count;
+        updateLayerCount();
         active.setContentDescription("管理素材，"+name+"，共"+count+"层");
         rotateShortcut.setEnabled(count>0);
         rotateShortcut.setAlpha(count>0?1f:.45f);
@@ -494,15 +652,17 @@ final class CameraUi {
     }
 
     void setLens(boolean isFront, int mode) {
-        lensTag.setText(isFront ? "前置 · 切换" : "后置 · 切换");
+        front = isFront;
+        lensTag.setText(photo ? "回相机" : landscape ? "切换" : isFront ? "前置 · 切换" : "后置 · 切换");
+        lens.setContentDescription(photo ? "返回相机" : "切换镜头");
     }
 
     void layoutPreview(float targetRatio, float cameraRatio, float softwareZoom) {
         if (!landscape && previewHost.getWidth()>0) {
-            int spare=content.getHeight()-content.getPaddingBottom()-dp(52)-2*dp(44)-dp(82)
+            int spare=content.getHeight()-content.getPaddingBottom()-toolsHeight-(photo?1:2)*rowHeight-deckHeight
                     -dp(4)-Math.round((previewHost.getWidth()-dp(4))/targetRatio);
-            header.setVisibility(spare>=dp(40)?View.VISIBLE:View.GONE);
-            hint.setVisibility(spare>=dp(40)+dp(22)?View.VISIBLE:View.GONE);
+            header.setVisibility(depthStrip.getChildCount()>0||spare>=rowHeight?View.VISIBLE:View.GONE);
+            hint.setVisibility(spare>=rowHeight+dp(20)?View.VISIBLE:View.GONE);
         }
         int padding = dp(4);
         int availW = previewHost.getWidth() - padding;
@@ -516,6 +676,7 @@ final class CameraUi {
             frameLp.height = h + padding;
             previewFrame.setLayoutParams(frameLp);
         }
+        if (photo) return;
         // Match the camera buffer's aspect ratio and center-crop within the selected output frame.
         int surfaceW = Math.round(Math.max(w, h * cameraRatio) * softwareZoom);
         int surfaceH = Math.round(Math.max(h, w / cameraRatio) * softwareZoom);
@@ -530,6 +691,8 @@ final class CameraUi {
     void setBusy(boolean busy) {
         shutter.setAlpha(busy ? .62f : 1f);
         shutter.setEnabled(!busy);
+        gallery.setEnabled(!busy);
+        lens.setEnabled(!busy);
     }
 
     void flash() {
@@ -538,6 +701,42 @@ final class CameraUi {
         flash.setAlpha(.84f);
         flash.animate().alpha(0).setDuration(180)
                 .withEndAction(() -> flash.setVisibility(View.GONE)).start();
+    }
+
+    /** Two little instant prints, kept sharp even at the smallest toolbar size. */
+    private static final class AlbumIcon extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        AlbumIcon(Context context) {
+            super(context);
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+        @Override protected void onDraw(Canvas canvas) {
+            canvas.save();
+            canvas.scale(getWidth()/28f,getHeight()/28f);
+            canvas.save();
+            canvas.rotate(-11,14,14);
+            paint.setColor(0xFFDB8BA4);
+            canvas.drawRoundRect(1.5f,3,23,23,5,5,paint);
+            paint.setColor(0xFFFFCBD1);
+            canvas.drawRoundRect(2.5f,3,22,22,4,4,paint);
+            canvas.restore();
+            canvas.rotate(6,14,14);
+            paint.setColor(0xFFAC7EA2);
+            canvas.drawRoundRect(5,6,27,26,5,5,paint);
+            paint.setColor(0xFFFFF7F7);
+            canvas.drawRoundRect(6,6,26,25,4,4,paint);
+            paint.setColor(0xFFCFDBFA);
+            canvas.drawRoundRect(8,8,24,22,2,2,paint);
+            paint.setColor(0xFFFFDD75);
+            canvas.drawCircle(12,12,2.25f,paint);
+            Path peaks = new Path();
+            peaks.moveTo(8,20); peaks.lineTo(12,16); peaks.lineTo(15,18);
+            peaks.lineTo(19,13); peaks.lineTo(24,19); peaks.lineTo(24,21);
+            peaks.quadTo(24,22,22,22); peaks.lineTo(10,22); peaks.quadTo(8,22,8,20);
+            paint.setColor(0xFF937CAE);
+            canvas.drawPath(peaks,paint);
+            canvas.restore();
+        }
     }
 
     /** Pink candy-wrapper silhouette around the two ratio selectors. */
@@ -565,7 +764,7 @@ final class CameraUi {
 
     private static final class Corners extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        boolean grid;
+        boolean grid,photo;
         float focusX, focusY;
         int focusState;
         Corners(Context context) {
@@ -585,7 +784,7 @@ final class CameraUi {
             p.moveTo(inset, h - inset - length); p.lineTo(inset, h - inset); p.lineTo(inset + length, h - inset);
             p.moveTo(w - inset - length, h - inset); p.lineTo(w - inset, h - inset); p.lineTo(w - inset, h - inset - length);
             paint.setColor(0xCFFFFFFF);
-            canvas.drawPath(p, paint);
+            if (!photo) canvas.drawPath(p, paint);
             if (grid) {
                 paint.setColor(0x80FFFFFF);
                 for (int i = 1; i <= 2; i++) {

@@ -7,6 +7,11 @@ import android.graphics.Color;
 import android.graphics.DashPathEffect;
 import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.PointF;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
+import java.util.Map;
+import java.util.HashMap;
 import android.graphics.RectF;
 import android.util.AttributeSet;
 import android.view.MotionEvent;
@@ -102,6 +107,7 @@ public class OverlayView extends View {
     public boolean replaceSelection(State replacement) {
         int index=indexOf(selectedId);
         if(index<0 || replacement.bitmap==null || find(replacement.assetId)!=null)return false;
+        masks.remove(selectedId);references.remove(selectedId);
         layers.set(index,replacement);
         return select(replacement.assetId);
     }
@@ -116,6 +122,7 @@ public class OverlayView extends View {
         int index=indexOf(id);
         if(index<0)return null;
         State removed=layers.remove(index);
+        masks.remove(id);references.remove(id);
         if(id.equals(selectedId)) {
             selectedId=layers.isEmpty()?null:layers.get(Math.min(index,layers.size()-1)).assetId;
             selectionVisible=selectedId!=null;
@@ -125,6 +132,7 @@ public class OverlayView extends View {
         return removed;
     }
     public void clear() {
+        clearDepth();cancelTransform();
         layers.clear();selectedId=null;selectionVisible=false;
         if(selectionListener!=null)selectionListener.onSelectionChanged(null);
         invalidate();
@@ -141,7 +149,13 @@ public class OverlayView extends View {
     public void setState(String id,float cx,float cy,float width,boolean flip,float rotation) {
         int index=indexOf(id);
         if(index<0)return;
-        layers.set(index,layers.get(index).with(cx,cy,width,flip,rotation));
+        State updated = layers.get(index).with(cx,cy,width,flip,rotation);
+        layers.set(index, updated);
+        if (depth != null && !references.containsKey(id)) {
+            boolean hadMask = hasMask(id);
+            updateMask(updated);
+            if (hadMask != hasMask(id) && depthChange != null) depthChange.run();
+        }
         invalidate();
     }
     public void toggleFlip() {
@@ -154,8 +168,108 @@ public class OverlayView extends View {
     }
     private void notifyChanged(){if(listener!=null)listener.onTransformChanged();}
 
+    interface PlaneSampler {
+        float sample(State state,float[] data,int width,int height);
+    }
+    private PlaneSampler planeSampler;
+    void setPlaneSampler(PlaneSampler sampler) { planeSampler=sampler; }
+    private float supportPlane(State state,float[] map,int width,int height) {
+        return planeSampler==null ? Float.NaN : planeSampler.sample(state,map,width,height);
+    }
+    void cancelTransform() {
+        gestureActive=removePressed=moved=handleDragging=false;
+        gestureId=null;handleStart=pinchStart=dragStart=null;dragMap=null;
+        invalidate();
+    }
+    void resizeSelected(float fraction) {
+        State state = snapshot();
+        if (state == null || getWidth() == 0 || getHeight() == 0) return;
+        float aspect = (float) state.bitmap.getHeight() / state.bitmap.getWidth();
+        float width = Math.min(.95f, fraction * getHeight() / (aspect * getWidth()));
+        float change = (state.widthFraction - width) * getWidth() * aspect * .495f;
+        double angle = Math.toRadians(state.rotation);
+        float x = state.cx - (float) Math.sin(angle) * change / getWidth();
+        float y = state.cy + (float) Math.cos(angle) * change / getHeight();
+        float halfHeight = width * getWidth() * aspect / getHeight() / 2;
+        setState(state.assetId, clamp(x, width/2, 1-width/2),
+                clamp(y, halfHeight, 1-halfHeight), width, state.flipX, state.rotation);
+        notifyChanged();
+    }
+
+    private Runnable depthChange;
+    void setDepthChangeListener(Runnable listener) { depthChange = listener; }
+    private final Map<String, PointF> references = new HashMap<>();
+    private int[] maskPixels;
+    private final Map<String,Bitmap> masks = new HashMap<>();
+    private final Paint cut = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private float[] depth;
+    private int mw, mh;
+    private OnFocusTapListener picker;
+
+    void pickReference(OnFocusTapListener callback) {
+        picker = callback;
+        invalidate();
+    }
+
+    boolean hasDepth() { return depth != null; }
+    boolean hasMask(String id) { return masks.containsKey(id); }
+
+    void clearDepth() {
+        dragMap = null;
+        references.clear();
+        depth = null;
+        masks.clear();
+        invalidate();
+    }
+
+    void setDepth(float[] map, int width, int height, Map<String,PointF> points) {
+        depth = map;
+        mw = width;
+        mh = height;
+        updateMasks(points);
+    }
+
+    void updateMasks(Map<String,PointF> points) {
+        references.clear();
+        references.putAll(points);
+        if (depth == null) return;
+        masks.keySet().removeIf(id -> find(id) == null);
+        if (maskPixels == null || maskPixels.length != depth.length) maskPixels = new int[depth.length];
+        for (State state : layers) updateMask(state);
+        invalidate();
+    }
+
+    private void updateMask(State state) {
+        PointF point = references.get(state.assetId);
+        float plane = point == null ? supportPlane(state, depth, mw, mh)
+                : FusionMask.referencePlane(depth, mw, mh, point.x, point.y, false);
+        if (!Float.isFinite(plane)) {
+            masks.remove(state.assetId);
+            return;
+        }
+        for (int i = 0; i < maskPixels.length; i++) {
+            maskPixels[i] = Math.round(255 * FusionMask.automatic(depth[i], plane, 0)) << 24;
+        }
+        Bitmap mask = masks.get(state.assetId);
+        if (mask == null || mask.getWidth() != mw || mask.getHeight() != mh) {
+            mask = Bitmap.createBitmap(mw, mh, Bitmap.Config.ARGB_8888);
+            masks.put(state.assetId, mask);
+        }
+        mask.setPixels(maskPixels, 0, mw, 0, 0, mw, mh);
+    }
+
     @Override protected void onDraw(Canvas canvas) {
-        for(State state:layers)drawState(canvas,state,getWidth(),getHeight(),paint);
+        if (picker != null) return;
+        for (State state : layers) {
+            Bitmap mask = masks.get(state.assetId);
+            if (mask != null) canvas.saveLayer(null, null);
+            drawState(canvas, state, getWidth(), getHeight(), paint);
+            if (mask != null) {
+                cut.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_OUT));
+                canvas.drawBitmap(mask, null, new RectF(0,0,getWidth(),getHeight()), cut);
+                canvas.restore();
+            }
+        }
         State selected=snapshot();
         if(isEnabled()&&selectionVisible&&selected!=null) {
             float w=selected.widthFraction*getWidth();
@@ -253,7 +367,47 @@ public class OverlayView extends View {
         }
         return null;
     }
+    private boolean perspective;
+    private State dragStart;
+    private float[] dragMap;
+    private float startPlane;
+    private int dragWidth, dragHeight;
+
+    boolean perspectiveEnabled() { return perspective; }
+
+    void setPerspective(boolean enabled) {
+        perspective = enabled;
+    }
+
+    private void startPerspective() {
+        dragMap = null;
+        dragStart = find(gestureId);
+        if (!perspective || handleDragging || dragStart == null || depth == null ||
+                references.containsKey(gestureId)) return;
+        startPlane = supportPlane(dragStart, depth, mw, mh);
+        if (Float.isFinite(startPlane)) {
+            dragMap = depth;
+            dragWidth = mw;
+            dragHeight = mh;
+        }
+    }
+
     private void pan(float x,float y) {
+        if (dragMap != null && getWidth() > 0 && getHeight() > 0) {
+            // Compare both positions in the same map, even if inference finishes mid-drag.
+            State target = dragStart.with(dragStart.cx + (x-downX)/getWidth(),
+                    dragStart.cy + (y-downY)/getHeight(), dragStart.widthFraction,
+                    dragStart.flipX, dragStart.rotation);
+            float plane = supportPlane(target, dragMap, dragWidth, dragHeight);
+            float ratio = LayerTransform.perspectiveRatio(startPlane, plane);
+            float width = clamp(target.widthFraction * ratio, MIN_WIDTH_FRACTION, MAX_WIDTH_FRACTION);
+            float delta = (target.widthFraction - width) * getWidth() * .495f *
+                    target.bitmap.getHeight() / target.bitmap.getWidth();
+            double angle = Math.toRadians(target.rotation);
+            setState(gestureId, target.cx - (float)Math.sin(angle)*delta/getWidth(),
+                    target.cy + (float)Math.cos(angle)*delta/getHeight(), width, target.flipX, target.rotation);
+            return;
+        }
         State s=find(gestureId);
         if(s!=null&&getWidth()>0&&getHeight()>0)setState(s.assetId,s.cx+(x-lastX)/getWidth(),
                 s.cy+(y-lastY)/getHeight(),s.widthFraction,s.flipX,s.rotation);
@@ -262,6 +416,16 @@ public class OverlayView extends View {
     @Override public boolean onTouchEvent(MotionEvent event) {
         if(!isEnabled())return false;
         float x=event.getX(),y=event.getY();
+        if (picker != null) {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                downX = x;
+                downY = y;
+            } else if (event.getActionMasked() == MotionEvent.ACTION_UP &&
+                    Math.hypot(x-downX,y-downY) <= touchSlop && x>=0 && x<getWidth() && y>=0 && y<getHeight()) {
+                picker.onFocusTap(x,y);
+            }
+            return true;
+        }
         switch(event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 gestureActive=true;moved=false;pinchStart=null;
@@ -276,9 +440,11 @@ public class OverlayView extends View {
                 startedOnBlank=target==null;
                 gestureId=target;
                 if(gestureId!=null&&!removePressed)select(gestureId);
+                if(!removePressed)startPerspective();
                 if(getParent()!=null)getParent().requestDisallowInterceptTouchEvent(true);
                 return true;
             case MotionEvent.ACTION_POINTER_DOWN:
+                dragMap=null;dragStart=null;
                 if(!gestureActive || event.getPointerCount()!=2)return true;
                 if(removePressed){
                     removePressed=false;gestureActive=false;invalidate();return true;
@@ -355,6 +521,7 @@ public class OverlayView extends View {
             case MotionEvent.ACTION_CANCEL:
                 if(removePressed){removePressed=false;invalidate();}
                 else if(moved)notifyChanged();
+                dragMap=null;dragStart=null;
                 gestureActive=false;gestureId=null;handleDragging=false;handleStart=null;pinchStart=null;
                 if(getParent()!=null)getParent().requestDisallowInterceptTouchEvent(false);
                 return true;

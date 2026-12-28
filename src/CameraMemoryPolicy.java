@@ -7,7 +7,9 @@ final class CameraMemoryPolicy {
     CameraMemoryPolicy(int heapMb,boolean lowRam) {
         if(lowRam||heapMb<128) {
             photoPixels=6_000_000L;groupPixels=6_000_000L;assetPixels=2_000_000L;
-            photoSide=3600;assetSide=2048;
+            // A slim full-length pose can be just over 2048px but well below 2MP.
+            // Keep the pixel budget while avoiding 2x subsampling in both axes.
+            photoSide=3600;assetSide=2176;
         } else if(heapMb<256) {
             photoPixels=12_000_000L;groupPixels=10_000_000L;assetPixels=3_500_000L;
             photoSide=4500;assetSide=3072;

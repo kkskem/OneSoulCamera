@@ -61,26 +61,78 @@ final class FusionEngine implements AutoCloseable {
     void analyzeDepth(Context context,Bitmap input) throws Exception {
         float[] near=DepthEstimator.estimate(context,input,maskW,maskH);
         float[] planes=new float[characters.size()];
-        int w=photoW,h=photoH;
-        for(int i=0;i<planes.length;i++){
-            RectF bounds=OverlayView.bounds(characters.get(i),w,h);
-            planes[i]=FusionMask.characterPlane(near,maskW,maskH,bounds.centerX()/w,bounds.centerY()/h,
-                    bounds.width()/w,bounds.height()/h);
+        for (int i = 0; i < planes.length; i++) {
+            planes[i] = supportPlane(characters.get(i), near, maskW, maskH);
         }
         depth=new DepthScene(near,planes);
     }
 
+    float referencePlane(float x, float y, boolean requireContinuousSurface) {
+        DepthScene current = depth;
+        return current == null ? Float.NaN
+                : FusionMask.referencePlane(current.near, maskW, maskH, x, y, requireContinuousSurface);
+    }
+
+    static boolean canAutoAnchor(String id) {
+        // A full-length pose in midair has no reliable point of contact.
+        return LiveCatalog.grounded(id);
+    }
+
+    static float supportPlane(OverlayView.State state, float[] map, int w, int h) {
+        if (!canAutoAnchor(state.assetId) || Math.abs(state.rotation) > 12)
+            return Float.NaN;
+        float height = state.widthFraction * w * state.bitmap.getHeight() / state.bitmap.getWidth();
+        double angle = Math.toRadians(state.rotation);
+        // Contact may be off-centre in a one-legged pose. Track its translation
+        // under a flip and rotation in the same order as OverlayView.drawState.
+        float shift = "b:live02.png".equals(state.assetId) ? .085f :
+                "b:full01.png".equals(state.assetId) ? .115f :
+                "b:full05.png".equals(state.assetId) ? .11f :
+                "b:full06.png".equals(state.assetId) ? -.06f :
+                "b:j01.png".equals(state.assetId) ? -.081f :
+                "b:j05.png".equals(state.assetId) ? -.044f :
+                "b:b05.png".equals(state.assetId) ? -.015f : 0f;
+        float side = shift * state.widthFraction * w * (state.flipX ? -1 : 1);
+        float cos = (float) Math.cos(angle), sin = (float) Math.sin(angle);
+        float x = state.cx + (cos * side - sin * height * .495f) / w;
+        float y = state.cy + (sin * side + cos * height * .495f) / h;
+        float span = "b:full07.png".equals(state.assetId) ? .23f : .21f;
+        return FusionMask.support(map, w, h, x, y, state.widthFraction * span, height / h);
+    }
+
+    boolean hasSupport(int member) {
+        return depth != null && Float.isFinite(depth.planes[member]);
+    }
+
     static final class Settings {
-        final float strength, shadow, offset;
-        final boolean auto,manualHasEdits;
+        final float strength, shadow;
+        final float[] referencePlanes, offsets;
+        final boolean auto, manualHasEdits;
         final OcclusionMode choice;
-        final int debug;
+        final int debug, targetMember, depthMember;
         final FusionMask.Snapshot masks;
         final ObjectLayers.Snapshot[] objects;
-        final int targetMember;
-        Settings(float strength, float shadow, float offset, OcclusionMode choice, boolean auto, boolean manualHasEdits, int debug, FusionMask.Snapshot masks, ObjectLayers.Snapshot[] objects, int targetMember) {
-            this.strength = strength; this.shadow = shadow; this.offset = offset;
-            this.choice = choice; this.auto = auto; this.manualHasEdits=manualHasEdits; this.debug = debug; this.masks = masks; this.objects = objects; this.targetMember = targetMember;
+
+        Settings(float strength, float shadow, float[] referencePlanes, float[] offsets,
+                 OcclusionMode choice, boolean auto, boolean manualHasEdits, int debug,
+                 FusionMask.Snapshot masks, ObjectLayers.Snapshot[] objects, int targetMember,
+                 int depthMember) {
+            this.strength = strength;
+            this.shadow = shadow;
+            this.referencePlanes = referencePlanes.clone();
+            this.offsets = offsets.clone();
+            this.choice = choice;
+            this.auto = auto;
+            this.manualHasEdits = manualHasEdits;
+            this.debug = debug;
+            this.masks = masks;
+            this.objects = objects;
+            this.targetMember = targetMember;
+            this.depthMember = depthMember;
+        }
+
+        float plane(int member, float fallback) {
+            return Float.isNaN(referencePlanes[member]) ? fallback : referencePlanes[member];
         }
     }
 
@@ -122,6 +174,7 @@ final class FusionEngine implements AutoCloseable {
         Bitmap sharedMask=null,lighting=null;
         List<Bitmap> masks=new ArrayList<>();
         List<Bitmap> ownedMasks=new ArrayList<>();
+        ExportLayers export=null;
         try {
             Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
             int w=background.getWidth(),h=background.getHeight();
@@ -143,8 +196,11 @@ final class FusionEngine implements AutoCloseable {
             for(int i=0;i<characters.size();i++) {
                 Bitmap mask=null;
                 if(auto) {
-                    mask=removalMask(settings,currentDepth,currentDepth.planes[i],i);
-                    ownedMasks.add(mask);
+                    float plane = settings.plane(i, currentDepth.planes[i]);
+                    if (Float.isFinite(plane)) {
+                        mask = removalMask(settings, currentDepth, plane, i);
+                        ownedMasks.add(mask);
+                    }
                 } else if(manual&&!same) {
                     ObjectLayers.Snapshot object=settings.objects[i];
                     mask=shared.get(object);
@@ -156,8 +212,10 @@ final class FusionEngine implements AutoCloseable {
                 }
                 masks.add(mask);
             }
+            if(full)export=new ExportLayers(characters,w);
+            List<OverlayView.State> renderLayers=full?export.states:characters;
             if(sharedMask==null) {
-                drawLayers(canvas,frame,visible,settings,masks,lighting,full,w,h);
+                drawLayers(canvas,frame,visible,settings,masks,lighting,full,w,h,renderLayers);
             } else {
                 // Identical object relations can be applied once to the complete
                 // virtual group, preserving soft edges where characters overlap.
@@ -167,12 +225,13 @@ final class FusionEngine implements AutoCloseable {
                 for(int y=(int)Math.floor(visible.top);y<visible.bottom;y+=stripe){
                     RectF region=new RectF(visible.left,Math.max(visible.top,y),visible.right,Math.min(visible.bottom,y+stripe));
                     canvas.save();canvas.clipRect(region);canvas.saveLayer(region,null);
-                    drawLayers(canvas,frame,region,settings,masks,lighting,full,w,h);
+                    drawLayers(canvas,frame,region,settings,masks,lighting,full,w,h,renderLayers);
                     canvas.drawBitmap(sharedMask,null,frame,cut);
                     canvas.restore();canvas.restore();
                 }
             }
         } finally {
+            if(export!=null)export.close();
             for(Bitmap mask:ownedMasks)mask.recycle();
             if(sharedMask!=null)sharedMask.recycle();
             if(lighting!=null)lighting.recycle();
@@ -180,11 +239,11 @@ final class FusionEngine implements AutoCloseable {
     }
 
     private void drawLayers(Canvas canvas,RectF frame,RectF visible,Settings settings,
-                            List<Bitmap> masks,Bitmap lighting,boolean full,int w,int h) {
+                            List<Bitmap> masks,Bitmap lighting,boolean full,int w,int h,List<OverlayView.State> renderLayers) {
         if(settings.shadow>0)for(int i=0;i<characters.size();i++)
             drawShadow(canvas,OverlayView.bounds(characters.get(i),w,h),settings,masks.get(i),frame,visible);
         for(int i=0;i<characters.size();i++){
-            OverlayView.State character=characters.get(i);
+            OverlayView.State character=renderLayers.get(i);
             RectF bounds=OverlayView.bounds(character,w,h);
             if(!bounds.intersect(frame)||!bounds.intersect(visible))continue;
             Bitmap mask=masks.get(i);
@@ -242,7 +301,7 @@ final class FusionEngine implements AutoCloseable {
     private Bitmap removalMask(Settings s,DepthScene currentDepth,float plane,int member) {
         int[] pixels=new int[maskW*maskH];
         for(int i=0;i<pixels.length;i++) {
-            float auto=currentDepth!=null?FusionMask.automatic(currentDepth.near[i],plane,s.offset):0;
+            float auto=currentDepth!=null?FusionMask.automatic(currentDepth.near[i],plane,s.offsets[member]):0;
             float visible=s.choice.visibility(auto,s.objects==null?null:s.objects[member],s.masks,i);
             pixels[i]=Math.round(255*(1-visible))<<24;
         }
@@ -252,12 +311,11 @@ final class FusionEngine implements AutoCloseable {
     private Bitmap debugMap(Settings s) {
         int[] pixels=new int[maskW*maskH];
         DepthScene currentDepth=depth;
-        float backmost=1.05f;
-        if(currentDepth!=null)for(float plane:currentDepth.planes)backmost=Math.min(backmost,plane);
+        int member = s.auto ? s.depthMember : (s.targetMember==ObjectLayers.ALL ? 0 : s.targetMember);
+        float plane = currentDepth == null ? 0 : s.plane(member, currentDepth.planes[member]);
         for(int i=0;i<pixels.length;i++){
             float near=currentDepth==null?0:currentDepth.near[i];
-            float auto=s.auto&&currentDepth!=null?FusionMask.automatic(near,backmost,s.offset):0;
-            int member=s.targetMember==ObjectLayers.ALL?0:s.targetMember;
+            float auto=s.auto&&currentDepth!=null&&Float.isFinite(plane)?FusionMask.automatic(near,plane,s.offsets[member]):0;
             int value=Math.round(255*(s.debug==DEPTH?near:1-s.choice.visibility(auto,s.objects==null?null:s.objects[member],s.masks,i)));
             pixels[i]=Color.rgb(value,value,value);
         }
@@ -271,7 +329,7 @@ final class FusionEngine implements AutoCloseable {
             float sceneChroma = scene[c] / Math.max(10, scene[3]);
             float subjectChroma = subject[c] / Math.max(10, subject[3]);
             float tint = FusionMask.clamp(sceneChroma / Math.max(.05f, subjectChroma), .88f, 1.12f);
-            FusionTone.channel(matrix,c,gain * (1 + strength * (tint - 1)));
+            FusionTone.channel(matrix, c, gain * (1 + strength * (tint - 1)));
         }
         matrix[18] = 1;
         return new ColorMatrixColorFilter(matrix);

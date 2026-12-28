@@ -12,6 +12,7 @@ import android.view.*;
 import android.widget.*;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -22,7 +23,7 @@ import java.util.concurrent.Executors;
 /** Standalone post-capture editor. Its camera integration only needs the clean photo and snapshot. */
 final class FusionEditorView extends CameraActivity.Editor {
     // Serialize inference across retakes so two large model sessions cannot overlap.
-    private static final ExecutorService ANALYSIS_WORKER =
+    static final ExecutorService ANALYSIS_WORKER =
             Executors.newSingleThreadExecutor(r -> new Thread(r, "scene-analysis"));
     interface Listener {
         Uri write(Bitmap photo) throws Exception;
@@ -51,7 +52,9 @@ final class FusionEditorView extends CameraActivity.Editor {
     private final ExecutorService renderWorker = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final LinearLayout body, controls, panel, brushPanel, editModes, autoPanel, historyRow;
-    private final Button autoChoice, manualChoice, undo, redo, reset;
+    private final Button noChoice, autoChoice, manualChoice, undo, redo, reset;
+    private final LinearLayout header;
+    private final boolean fromAlbum;
     private OcclusionMode choice = OcclusionMode.UNSELECTED;
     private final EditHistory<ManualState> history = new EditHistory<>(30);
     private final ArrayDeque<PromptSelection> pointHistory = new ArrayDeque<>();
@@ -63,33 +66,59 @@ final class FusionEditorView extends CameraActivity.Editor {
     private final TextView status, title;
     private final Button save, retake, erase, restore, brush, clearBrush;
     private final SeekBar offsetBar;
+    private final Button depthMemberButton, pickDepth, resetDepth;
+    private final TextView depthSource;
+    private final float[] depthOffsets, referencePlanes;
+    private final PointF[] referencePoints;
+
+    private int depthMember;
+    private boolean pickingDepth;
     private final int photoW, photoH;
-    private float strength, shadow, offset, diameter = .07f;
+    private float strength, shadow, diameter = .07f;
     private int mode; // 0 normal, 1 erase, 2 restore, 3 object selection
     private int debug;
     private volatile boolean closed;
     private boolean saving, depthStarted, depthReady, depthFailed, rendering, pending;
     private boolean portrait;
 
-    FusionEditorView(Context context, FusionEngine engine, List<String> memberNames, Listener listener, boolean landscape) {
+    FusionEditorView(Context context, FusionEngine engine, List<String> names, Listener listener, boolean landscape) {
+        this(context, engine, names, java.util.Collections.emptyMap(), listener, landscape, false);
+    }
+
+    FusionEditorView(Context context, FusionEngine engine, List<String> names, Map<String,PointF> points,
+                     Listener listener, boolean landscape) {
+        this(context, engine, names, points, listener, landscape, false);
+    }
+
+    FusionEditorView(Context context, FusionEngine engine, List<String> memberNames, Map<String,PointF> capturedPoints,
+                     Listener listener, boolean landscape, boolean fromAlbum) {
         super(context);
+        this.fromAlbum = fromAlbum;
         this.engine = engine;
         this.listener = listener;
         this.memberNames=new ArrayList<>(memberNames);
+        depthOffsets = new float[engine.characters.size()];
+        referencePlanes = new float[depthOffsets.length];
+        Arrays.fill(referencePlanes, Float.NaN);
+        referencePoints = new PointF[depthOffsets.length];
+        boolean continueDepth = false;
+        for (int i = 0; i < referencePoints.length; i++) {
+            String id = engine.characters.get(i).assetId;
+            referencePoints[i] = capturedPoints == null ? null : capturedPoints.get(id);
+            continueDepth |= referencePoints[i] != null || FusionEngine.canAutoAnchor(id);
+        }
         photoW = engine.clean.getWidth(); photoH = engine.clean.getHeight();
         masks = new FusionMask(engine.maskW, engine.maskH);
         objects = new ObjectLayers(engine.maskW, engine.maskH,engine.characters.size());
         prefs = context.getSharedPreferences("fusion_editor", Context.MODE_PRIVATE);
         strength = prefs.getFloat("strength", .60f);
         shadow = prefs.getFloat("shadow", .40f);
-        offset = 0f; // a different scene needs a fresh relative depth setting
         setOrientation(VERTICAL);
         setBackgroundColor(CameraUi.PAPER);
-        setPadding(dp(10), dp(4), dp(10), dp(8));
         setClickable(true);
-        LinearLayout header = new LinearLayout(context);
+        header = new LinearLayout(context);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        retake = button("重拍");
+        retake = button(fromAlbum ? "返回" : "重拍");
         retake.setOnClickListener(v -> confirmRetake());
         header.addView(retake, new LayoutParams(dp(76), dp(46)));
         title = label("融合调整", 19);
@@ -99,21 +128,23 @@ final class FusionEditorView extends CameraActivity.Editor {
         save = button("保存");
         save.setOnClickListener(v -> save());
         header.addView(save, new LayoutParams(dp(76), dp(46)));
-        addView(header, new LayoutParams(-1, dp(52)));
         status = label("正在融合…", 12);
         status.setGravity(Gravity.CENTER);
+        status.setMaxLines(2);
+        status.setEllipsize(android.text.TextUtils.TruncateAt.END);
         status.setTextColor(0xFF6D547B);
-        status.setPadding(dp(5),dp(3),dp(5),dp(5));
-        addView(status, new LayoutParams(-1, -2));
+        status.setPadding(dp(3),dp(2),dp(3),dp(4));
         body = new LinearLayout(context);
         addView(body, new LayoutParams(-1, 0, 1));
         photoView = new PhotoView(context);
-        photoView.setContentDescription("成片预览，双指缩放与移动，单指点选或笔刷");
+        photoView.setContentDescription("成片预览，双指缩放与移动，单指选深度参照、物品或使用笔刷");
         photoView.setBackgroundColor(0xFF26232E);
         photoFrame=new FrameLayout(context);
         android.graphics.drawable.GradientDrawable matte=new android.graphics.drawable.GradientDrawable();
-        matte.setColor(0xFF26232E);matte.setCornerRadius(dp(16));
-        photoFrame.setBackground(matte);photoFrame.setClipToOutline(true);
+        matte.setColor(0xFF26232E);
+        matte.setCornerRadius(dp(14));
+        photoFrame.setBackground(matte);
+        photoFrame.setClipToOutline(true);
         photoFrame.addView(photoView,new FrameLayout.LayoutParams(-1,-1));
         zoomReset=button("1.0× 复位");
         zoomReset.setTextSize(12);
@@ -133,11 +164,14 @@ final class FusionEditorView extends CameraActivity.Editor {
         controls = new LinearLayout(context);
         controls.setOrientation(VERTICAL);
         LinearLayout choices = new LinearLayout(context);
+        noChoice = button("完整显示");
         autoChoice = button("自动遮挡");
         manualChoice = button("手动遮挡");
+        choices.addView(noChoice,new LayoutParams(0,dp(45),1));
         choices.addView(autoChoice,new LayoutParams(0,dp(45),1));
         choices.addView(manualChoice,new LayoutParams(0,dp(45),1));
         controls.addView(choices);
+        noChoice.setOnClickListener(v -> chooseMode(OcclusionMode.UNSELECTED));
         autoChoice.setOnClickListener(v -> chooseMode(OcclusionMode.AUTOMATIC));
         manualChoice.setOnClickListener(v -> chooseMode(OcclusionMode.MANUAL));
         historyRow = new LinearLayout(context);
@@ -152,16 +186,14 @@ final class FusionEditorView extends CameraActivity.Editor {
         redo.setOnClickListener(v -> moveHistory(true));
         reset.setOnClickListener(v -> resetManual());
         scroll = new ScrollView(context);
+        scroll.setVerticalScrollBarEnabled(true);
+        scroll.setScrollbarFadingEnabled(false);
         scroll.setFillViewport(false);
         controls.addView(scroll,new LayoutParams(-1,0,1));
         panel = new LinearLayout(context);
         panel.setOrientation(VERTICAL);
-        panel.setPadding(dp(5), dp(3), dp(5), dp(4));
+        panel.setPadding(dp(4), dp(2), dp(4), dp(4));
         scroll.addView(panel);
-        TextView blendTitle=label("调光与阴影",14);
-        blendTitle.setPadding(dp(4),dp(7),0,dp(5));
-        blendTitle.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-        panel.addView(blendTitle);
         slider(panel, "融合强度", Math.round(strength * 100), value -> {
             strength = value / 100f;
             prefs.edit().putFloat("strength", strength).apply();
@@ -175,11 +207,24 @@ final class FusionEditorView extends CameraActivity.Editor {
         autoPanel = new LinearLayout(context);
         autoPanel.setOrientation(VERTICAL);
         panel.addView(autoPanel,0);
-        offsetBar = slider(autoPanel, "人物前后　← 后 / 前 →", 50, value -> {
-            offset = (value - 50) / 200f;
+        depthMemberButton = button("切换角色");
+        depthMemberButton.setVisibility(memberNames.size() > 1 ? VISIBLE : GONE);
+        depthMemberButton.setOnClickListener(v -> chooseDepthMember());
+        autoPanel.addView(depthMemberButton, new LayoutParams(-1, dp(42)));
+        depthSource = label("", 12);
+        depthSource.setGravity(Gravity.CENTER);
+        depthSource.setPadding(dp(2),dp(3),dp(2),dp(3));
+        autoPanel.addView(depthSource, new LayoutParams(-1, -2));
+        pickDepth = button("点选参照");
+        resetDepth = button("清除参照");
+        addPair(autoPanel, pickDepth, resetDepth);
+        pickDepth.setOnClickListener(v -> setPickingDepth(!pickingDepth));
+        offsetBar = slider(autoPanel, "人物前后", 50, value -> {
+            depthOffsets[depthMember] = (value - 50) / 100f;
+            updateDepthControls();
             refresh();
         });
-        offsetBar.setEnabled(false);
+        resetDepth.setOnClickListener(v -> setDepthReference(null));
         editModes = new LinearLayout(context);
         objectMode = button("点选物品");
         brush = button("遮挡笔刷");
@@ -191,7 +236,7 @@ final class FusionEditorView extends CameraActivity.Editor {
         panel.addView(objectPanel,1,new LayoutParams(-1,-2));
         objectStatus = label("点击照片中的物品，选择前后关系", 12);
         objectStatus.setGravity(Gravity.CENTER);
-        objectStatus.setPadding(dp(3),dp(4),dp(3),dp(4));
+        objectStatus.setPadding(dp(3),dp(4),dp(3),dp(5));
         objectPanel.addView(objectStatus, new LayoutParams(-1,-2));
         memberTarget=button("适用成员：全部");
         memberTarget.setSingleLine(true);
@@ -207,9 +252,6 @@ final class FusionEditorView extends CameraActivity.Editor {
         addPair(objectPanel, original, newObject);
         include = button("补选区域");
         exclude = button("排除区域");
-        TextView refine=label("精修选区  ·  所有成员共用",12);
-        refine.setPadding(dp(6),dp(6),0,dp(3));
-        objectPanel.addView(refine);
         addPair(objectPanel, include, exclude);
         alternate = button("换选区");
         remove = button("取消该物品");
@@ -271,10 +313,6 @@ final class FusionEditorView extends CameraActivity.Editor {
         erase = button("擦除"); restore = button("恢复");
         modes.addView(erase, new LayoutParams(0, dp(45), 1));
         modes.addView(restore, new LayoutParams(0, dp(45), 1));
-        TextView scope=label("笔刷作用于全部成员 · 双指放大查看细节",12);
-        scope.setGravity(Gravity.CENTER);
-        scope.setPadding(0,dp(4),0,dp(4));
-        brushPanel.addView(scope);
         brushPanel.addView(modes);
         slider(brushPanel, "笔刷大小", 58, value -> {
             float amount=value/100f;
@@ -297,30 +335,62 @@ final class FusionEditorView extends CameraActivity.Editor {
             mode = mode == 1 || mode == 2 ? 0 : 1;
             debug = FusionEngine.NORMAL; updateBrush(); updateStatus(); scroll.post(() -> scroll.smoothScrollTo(0,0)); refresh();
         });
-        updateBrush();
         setLandscape(landscape);
-        updateStatus();
-        refresh();
+        if (continueDepth) chooseMode(OcclusionMode.AUTOMATIC);
+        else { updateBrush(); updateStatus(); refresh(); }
     }
 
+    @Override
     void setLandscape(boolean landscape) {
         if (body.getChildCount() > 0 && portrait == !landscape) return;
         portrait = !landscape;
+        setPadding(dp(landscape?5:9), dp(4), dp(landscape?5:9), dp(5));
+        photoView.cancelInteraction();
+        if (header.getParent()!=null) ((ViewGroup)header.getParent()).removeView(header);
+        if (status.getParent()!=null) ((ViewGroup)status.getParent()).removeView(status);
         body.removeAllViews();
         body.setOrientation(landscape ? HORIZONTAL : VERTICAL);
+        // Keep the whole height available to a horizontal photo. The save
+        // action and the mode switch stay pinned while the tools scroll.
+        LinearLayout host=landscape ? controls : this;
+        host.addView(header,0,new LayoutParams(-1,dp(landscape ? 44 : 48)));
+        host.addView(status,1,new LayoutParams(-1,-2));
+        title.setTextSize(landscape ? 14 : 18);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        retake.setLayoutParams(new LayoutParams(dp(landscape?55:76),dp(44)));
+        save.setLayoutParams(new LayoutParams(dp(landscape?55:76),dp(44)));
+        noChoice.setText(landscape ? "完整" : "完整显示");
+        autoChoice.setText(landscape ? "自动" : "自动遮挡");
+        manualChoice.setText(landscape ? "手动" : "手动遮挡");
+        noChoice.setContentDescription("完整显示人物，关闭遮挡");
+        autoChoice.setContentDescription("自动遮挡");
+        manualChoice.setContentDescription("手动遮挡");
         if (landscape) {
             body.addView(photoFrame, new LayoutParams(0, -1, 1));
-            body.addView(controls, new LayoutParams(dp(290), -1));
+            int width = getResources().getConfiguration().screenWidthDp;
+            int rail = Math.min(240, Math.max(184, Math.round(width * .265f)));
+            LayoutParams params = new LayoutParams(dp(rail), -1);
+            params.leftMargin = dp(5);
+            body.addView(controls, params);
         } else {
-            body.addView(photoFrame, new LayoutParams(-1, 0, 1.3f));
-            body.addView(controls, new LayoutParams(-1, 0, 1f));
+            body.addView(photoFrame, new LayoutParams(-1, 0, 1));
+            body.addView(controls, new LayoutParams(-1, toolHeight()));
         }
+    }
+
+    private int toolHeight() {
+        int target = choice==OcclusionMode.UNSELECTED ? 169 :
+                choice==OcclusionMode.MANUAL ? (mode==0 ? 259 : 296) :
+                (memberNames.size()>1 ? 273 : 237);
+        // On short displays keep the photo and leave a scrollable drawer.
+        int max = Math.max(168, Math.round(getResources().getConfiguration().screenHeightDp * .37f));
+        return dp(Math.min(target,max));
     }
 
     private int dp(float value) { return Math.round(value * getResources().getDisplayMetrics().density); }
     private TextView label(String text, int size) {
         TextView view = new TextView(getContext());
-        view.setText(text); view.setTextSize(size); view.setTextColor(0xFF31283E);
+        view.setText(text); view.setTextSize(size); view.setTextColor(CameraUi.INK);
         return view;
     }
     private Button button(String text) {
@@ -329,61 +399,73 @@ final class FusionEditorView extends CameraActivity.Editor {
         view.setStateListAnimator(null);
         view.setMinHeight(0); view.setMinimumHeight(0);
         view.setMinWidth(0); view.setMinimumWidth(0);
+        view.setMaxLines(1);
+        view.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        view.setAutoSizeTextTypeUniformWithConfiguration(10,13,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         view.setBackgroundTintList(null);
         int enabled=android.R.attr.state_enabled;
         int[][] states={{-enabled},{android.R.attr.state_pressed},{android.R.attr.state_selected},{}};
         android.graphics.drawable.GradientDrawable pill=new android.graphics.drawable.GradientDrawable();
         pill.setCornerRadius(dp(14));
-        int tone=text.equals("保存")?0xFF725488:text.startsWith("适用成员")?0xFFFFDCC7:
-                 text.startsWith("清空")||text.startsWith("重置")?0xFFFCE2E3:0xFFF0E8F7;
+        int tone=text.equals("保存")?0xFF725488:text.startsWith("适用成员")||text.equals("切换角色")?0xFFFFDCC7:
+                 text.startsWith("清空")||text.startsWith("清除")||text.startsWith("重置")?0xFFFCE2E3:0xFFF0E8F7;
         pill.setColor(new android.content.res.ColorStateList(states,
                 new int[]{0xFFF1ECE9,0xFFB296C6,0xFF76548D,tone}));
         view.setBackground(new android.graphics.drawable.InsetDrawable(pill,dp(3)));
-        view.setPadding(dp(6),0,dp(6),0);
+        view.setPadding(dp(5),0,dp(5),0);
         view.setTextColor(new android.content.res.ColorStateList(states,
-                new int[]{0xFF968C93,0xFFFFFFFF,0xFFFFFFFF,text.equals("保存")?0xFFFFFFFF:CameraUi.INK}));
+                new int[]{0xFF8A7D86,0xFFFFFFFF,0xFFFFFFFF,text.equals("保存")?0xFFFFFFFF:CameraUi.INK}));
         return view;
     }
     interface Value { void changed(int value); }
     private SeekBar slider(LinearLayout parent, String name, int initial, Value callback) {
-        TextView nameView = label(name + "  " + initial, 12);
+        TextView nameView = label(sliderLabel(name,initial), 12);
+        nameView.setPadding(dp(6),dp(2),dp(4),0);
         parent.addView(nameView, new LayoutParams(-1, -2));
         SeekBar bar = new SeekBar(getContext());
+        bar.setContentDescription(name);
         CameraUi.tint(bar);
         bar.setMax(100); bar.setProgress(initial);
-        parent.addView(bar, new LayoutParams(-1, dp(35)));
+        parent.addView(bar, new LayoutParams(-1, dp(37)));
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onStartTrackingTouch(SeekBar view) { }
             public void onStopTrackingTouch(SeekBar view) { }
             public void onProgressChanged(SeekBar view, int value, boolean user) {
-                nameView.setText(name + "  " + value);
+                nameView.setText(sliderLabel(name,value));
                 if (user) callback.changed(value);
             }
         });
         return bar;
     }
 
+    private String sliderLabel(String name, int value) {
+        if (!"人物前后".equals(name)) return name + "  " + value;
+        return "← 后移     " + (value==50 ? "原位" : (value>50 ? "前 " : "后 ")+Math.abs(value-50))
+                + "     前移 →";
+    }
+
     private void updateBrush() {
         boolean manual = choice == OcclusionMode.MANUAL;
         boolean brushing = manual && (mode == 1 || mode == 2);
+        if (portrait && controls.getLayoutParams().height!=toolHeight())
+            controls.setLayoutParams(new LayoutParams(-1,toolHeight()));
+        noChoice.setSelected(choice==OcclusionMode.UNSELECTED);
         autoChoice.setSelected(choice==OcclusionMode.AUTOMATIC);
         manualChoice.setSelected(manual);
-        brush.setSelected(brushing);objectMode.setSelected(mode==3);
-        erase.setSelected(mode==1);restore.setSelected(mode==2);
-        autoChoice.setText(choice==OcclusionMode.AUTOMATIC?"自动遮挡 ✓":"自动遮挡");
-        manualChoice.setText(manual?"手动遮挡 ✓":"手动遮挡");
+        brush.setSelected(brushing);
+        objectMode.setSelected(mode==3);
+        erase.setSelected(mode==1);
+        restore.setSelected(mode==2);
         autoChoice.setEnabled(!saving&&!depthFailed);
         manualChoice.setEnabled(!saving);
         autoPanel.setVisibility(choice==OcclusionMode.AUTOMATIC?VISIBLE:GONE);
-        offsetBar.setEnabled(!saving&&choice==OcclusionMode.AUTOMATIC&&depthReady);
+        updateDepthControls();
         editModes.setVisibility(manual?VISIBLE:GONE);
         historyRow.setVisibility(manual?VISIBLE:GONE);
         brushPanel.setVisibility(brushing ? VISIBLE : GONE);
         brush.setText(brushing ? "完成笔刷" : "遮挡笔刷");
         objectPanel.setVisibility(manual && mode == 3 ? VISIBLE : GONE);
         updateObjectControls();
-        erase.setText(mode == 1 ? "擦除 ✓" : "擦除");
-        restore.setText(mode == 2 ? "恢复 ✓" : "恢复");
         undo.setEnabled(!saving&&history.canUndo());
         redo.setEnabled(!saving&&history.canRedo());
         reset.setEnabled(!saving&&(objects.count()>0||masks.hasEdits()));
@@ -396,6 +478,7 @@ final class FusionEditorView extends CameraActivity.Editor {
         if (closed || saving || choice==requested || (requested==OcclusionMode.AUTOMATIC&&depthFailed)) return;
         photoView.cancelInteraction();
         resetSelection();
+        pickingDepth = false;
         mode=0; showClean=false; debug=FusionEngine.NORMAL;
         choice=requested;
         if(choice!=OcclusionMode.MANUAL)photoView.resetViewport();
@@ -403,6 +486,76 @@ final class FusionEditorView extends CameraActivity.Editor {
         scroll.post(() -> scroll.smoothScrollTo(0,0));
         if(choice==OcclusionMode.AUTOMATIC) startDepth();
         updateStatus(); refresh();
+    }
+
+    private void setPickingDepth(boolean picking) {
+        if (closed || saving || choice != OcclusionMode.AUTOMATIC || !depthReady) return;
+        // Entering or cancelling never writes a member's point, offset or manual edit history.
+        photoView.cancelInteraction();
+        pickingDepth = picking;
+        debug = FusionEngine.NORMAL;
+        updateBrush();
+        updateStatus();
+        refresh();
+    }
+
+    private void updateDepthControls() {
+        boolean enabled = !saving && choice == OcclusionMode.AUTOMATIC && depthReady;
+        boolean hasReference = Float.isFinite(referencePlanes[depthMember]);
+        boolean hasPoint = referencePoints[depthMember] != null;
+        boolean hasOffset = depthOffsets[depthMember] != 0f;
+        boolean supported = engine.hasSupport(depthMember);
+        // The tools scroll on short screens. Keep an exit in the pinned header too.
+        retake.setText(pickingDepth ? "取消" : fromAlbum ? "返回" : "重拍");
+        retake.setContentDescription(pickingDepth ? "取消选点，保留原有参照" : retake.getText());
+        title.setText(pickingDepth ? "点选参照" : "融合调整");
+        depthMemberButton.setText(memberNames.get(depthMember) + "  ▾");
+        depthMemberButton.setContentDescription("切换角色，当前为"+memberNames.get(depthMember));
+        depthMemberButton.setEnabled(enabled && memberNames.size() > 1);
+        if (!depthReady) depthSource.setText("正在估计景物远近…");
+        else if (pickingDepth) depthSource.setText("人物已暂时隐藏，取消可保留原设置");
+        else if (hasReference) depthSource.setText("已按点选位置估计人物远近");
+        else if (hasPoint) depthSource.setText("此参照无法读取深度，请改选或清除");
+        else if (supported) depthSource.setText("已按脚底估计，桌后合影可改选参照");
+        else depthSource.setText("人物完整显示，点选参照可设置前后关系");
+        pickDepth.setSelected(pickingDepth);
+        offsetBar.setAlpha(enabled && !pickingDepth && (supported || hasReference) ? 1f : .4f);
+        pickDepth.setEnabled(enabled);
+        pickDepth.setText(pickingDepth ? "取消选点" : hasPoint || supported ? "改选参照" : "点选参照");
+        offsetBar.setEnabled(enabled && !pickingDepth && (supported || hasReference));
+        boolean offsetOnly = !hasPoint && hasOffset;
+        resetDepth.setText(offsetOnly ? "重置前后" : "清除参照");
+        resetDepth.setContentDescription(offsetOnly ? "重置当前角色的前后位置" : "清除当前角色的参照并重置前后位置");
+        resetDepth.setEnabled(enabled && !pickingDepth && (hasPoint || hasOffset));
+    }
+
+    private void chooseDepthMember() {
+        new AlertDialog.Builder(getContext()).setTitle("选择深度角色")
+                .setSingleChoiceItems(memberNames.toArray(new String[0]), depthMember, (dialog, which) -> {
+                    photoView.cancelInteraction();
+                    pickingDepth = false;
+                    depthMember = which;
+                    offsetBar.setProgress(Math.round(50 + depthOffsets[which] * 100));
+                    dialog.dismiss();
+                    updateBrush();
+                    updateStatus();
+                    refresh();
+                }).setNegativeButton("取消", null).show();
+    }
+
+    private void setDepthReference(PointF point) {
+        if (closed || saving || choice != OcclusionMode.AUTOMATIC || !depthReady) return;
+        float plane = point == null ? Float.NaN : engine.referencePlane(point.x, point.y, false);
+        if (point != null && !Float.isFinite(plane)) {
+            String message = "这个位置无法读取深度，请另点一处";
+            Toast.makeText(getContext(), message, Toast.LENGTH_LONG).show();
+            return;
+        }
+        referencePlanes[depthMember] = plane;
+        referencePoints[depthMember] = point;
+        depthOffsets[depthMember] = 0;
+        offsetBar.setProgress(50);
+        setPickingDepth(false);
     }
 
     private static final class ManualState {
@@ -476,7 +629,7 @@ final class FusionEditorView extends CameraActivity.Editor {
         updateBrush(); updateStatus(); refresh();
     }
     private void updateObjectControls() {
-        objectMode.setText(mode==3 ? "完成点选" : "点选物品 ("+objects.count()+")");
+        objectMode.setText(mode==3 ? "完成点选" : objects.count()==0 ? "点选物品" : "点选物品 ("+objects.count()+")");
         original.setText(showClean?"查看合成":"查看原图");
         boolean selected = candidates!=null && candidates.length>0;
         ObjectLayers.Layer existing = objects.get(selectedId);
@@ -486,12 +639,14 @@ final class FusionEditorView extends CameraActivity.Editor {
         memberTarget.setEnabled(!saving&&!segmentBusy);
         front.setSelected(relation==ObjectLayers.Relation.FRONT);
         back.setSelected(relation==ObjectLayers.Relation.BACK);
-        include.setSelected(refineMode==1);exclude.setSelected(refineMode==2);
-        front.setText(relation==ObjectLayers.Relation.FRONT?"物品在前 ✓":"物品在前");
-        back.setText(relation==ObjectLayers.Relation.BACK?"物品在后 ✓":"物品在后");
-        remove.setText(targetMember==ObjectLayers.ALL?"取消该物品":"清除该成员关系");
-        include.setText(refineMode==1?"补选 ✓":"补选区域");
-        exclude.setText(refineMode==2?"排除 ✓":"排除区域");
+        remove.setText(targetMember==ObjectLayers.ALL?"取消该物品":"清除关系");
+        include.setSelected(refineMode==1);
+        exclude.setSelected(refineMode==2);
+        // Hide advanced corrections until a selection exists.
+        ((View)include.getParent()).setVisibility(selected ? VISIBLE : GONE);
+        ((View)alternate.getParent()).setVisibility(selected ? VISIBLE : GONE);
+        ((View)undoPoint.getParent()).setVisibility(selected || segmentBusy ? VISIBLE : GONE);
+        clearObjects.setVisibility(objects.count()>0 ? VISIBLE : GONE);
         alternate.setEnabled(!saving&&!segmentBusy&&selected&&candidates.length>1);
         include.setEnabled(!saving&&!segmentBusy&&selected&&!prompts.isEmpty());
         exclude.setEnabled(!saving&&!segmentBusy&&selected&&!prompts.isEmpty());
@@ -635,6 +790,7 @@ final class FusionEditorView extends CameraActivity.Editor {
                         (dialog, which) -> {
                             photoView.cancelInteraction();
                             resetSelection();
+                            pickingDepth = false;
                             debug = which; mode = 0; showClean=false; updateBrush(); updateStatus(); refresh(); dialog.dismiss();
                         }).setNegativeButton("取消", null).show();
     }
@@ -664,7 +820,16 @@ final class FusionEditorView extends CameraActivity.Editor {
                 if (closed) return;
                 if (result == null) {
                     depthReady = true;
-                    offsetBar.setEnabled(choice==OcclusionMode.AUTOMATIC);
+                    int unresolved = -1;
+                    for (int i = 0; i < referencePoints.length; i++) {
+                        PointF point = referencePoints[i];
+                        if (point != null) referencePlanes[i] = engine.referencePlane(point.x, point.y, false);
+                        if (!Float.isFinite(referencePlanes[i]) && !engine.hasSupport(i) && unresolved < 0)
+                            unresolved = i;
+                    }
+                    if (unresolved >= 0) depthMember = unresolved;
+                    if (saving) return;
+                    updateBrush();
                     updateStatus();
                     refresh();
                 } else depthFailure(result);
@@ -675,8 +840,13 @@ final class FusionEditorView extends CameraActivity.Editor {
     private void depthFailure(Throwable e) {
         Log.w("OneSoulDepth", "Automatic occlusion unavailable", e);
         depthFailed = true;
-        if(choice==OcclusionMode.AUTOMATIC) chooseMode(OcclusionMode.MANUAL);
-        updateBrush(); updateStatus(); refresh();
+        if(saving || closed) return;
+        if(choice!=OcclusionMode.AUTOMATIC) {
+            updateBrush();
+            updateStatus();
+            return;
+        }
+        chooseMode(OcclusionMode.UNSELECTED);
         Toast.makeText(getContext(), "自动遮挡暂不可用，可以手动擦除或恢复", Toast.LENGTH_LONG).show();
     }
 
@@ -687,29 +857,29 @@ final class FusionEditorView extends CameraActivity.Editor {
     }
 
     private boolean canSave() {
-        return !saving && !segmentBusy
-                && (choice!=OcclusionMode.AUTOMATIC||depthReady) && !hasPendingSelection()
-                && (!depthStarted||depthReady||depthFailed);
+        // A save during depth analysis takes the current unoccluded composition.
+        // settings(true) freezes that choice before the render task starts.
+        return !saving && !pickingDepth && !segmentBusy && !hasPendingSelection();
     }
 
     private void updateStatus() {
-        if (saving) status.setText("正在生成高清成片…");
-        else if (choice==OcclusionMode.UNSELECTED) status.setText("可直接保存完整人物，也可选择遮挡方式");
-        else if (segmentBusy) status.setText("正在识别物品，首次需要编码照片…");
-        else if (choice==OcclusionMode.AUTOMATIC&&!depthReady) status.setText("正在自动分析场景…");
-        else if (choice==OcclusionMode.MANUAL&&depthStarted&&!depthReady&&!depthFailed)
-            status.setText("手动遮挡 · 后台分析结束后可保存");
+        if (saving) status.setText("正在保存…");
+        else if (debug!=FusionEngine.NORMAL) status.setText("调试预览 · 保存时仅导出合影");
+        else if (segmentBusy) status.setText("正在识别物品…");
+        else if (choice==OcclusionMode.UNSELECTED) status.setText("可直接保存，也可选择遮挡方式");
+        else if (choice==OcclusionMode.AUTOMATIC && !depthReady) status.setText("分析中，立即保存将保留完整人物");
+        else if (pickingDepth) status.setText("点与人物同距离的地面或物品");
         else if (hasPendingSelection()) status.setText("请确认物品在前或在后，或取消选区");
-        else status.setText(photoW+" × "+photoH+
-                (choice==OcclusionMode.AUTOMATIC?" · 自动遮挡":" · 手动遮挡 · 双指缩放移动"));
+        else status.setText(photoW+" × "+photoH+" · 双指缩放查看");
         save.setEnabled(canSave());
     }
 
     private FusionEngine.Settings settings(boolean full) {
         boolean manual=choice==OcclusionMode.MANUAL;
-        return new FusionEngine.Settings(strength,shadow,offset,choice,
+        return new FusionEngine.Settings(strength,shadow,referencePlanes,depthOffsets,choice,
                 choice==OcclusionMode.AUTOMATIC&&depthReady,manual&&(masks.hasEdits()||objects.count()>0),
-                full?FusionEngine.NORMAL:debug,manual?masks.snapshot():null,manual?objects.snapshots():null,targetMember);
+                full?FusionEngine.NORMAL:debug,manual?masks.snapshot():null,manual?objects.snapshots():null,
+                targetMember,depthMember);
     }
 
     private void refresh() {
@@ -746,7 +916,7 @@ final class FusionEditorView extends CameraActivity.Editor {
                 if(result!=null) {
                     if(choice==params.choice)photoView.show(result);
                     else result.recycle();
-                } else status.setText("预览生成失败，可重拍或重试保存");
+                } else status.setText("预览生成失败，可返回或重试保存");
                 if(tile!=null) {
                     if(revision==previewRevision&&choice==params.choice)photoView.showDetail(tile,request);
                     else tile.recycle();
@@ -792,6 +962,7 @@ final class FusionEditorView extends CameraActivity.Editor {
                     saving = false;
                     retake.setEnabled(true);
                     setControlsEnabled(controls, true);
+                    if (depthFailed && choice==OcclusionMode.AUTOMATIC) chooseMode(OcclusionMode.UNSELECTED);
                     updateBrush(); updateStatus(); refresh();
                     Toast.makeText(getContext(), "保存失败，请重试", Toast.LENGTH_LONG).show();
                 }
@@ -807,14 +978,19 @@ final class FusionEditorView extends CameraActivity.Editor {
         }
     }
 
-    void confirmRetake() {
+    @Override void confirmRetake() {
         if (closed || saving) return;
-        new AlertDialog.Builder(getContext()).setTitle("放弃本次合影？")
-                .setMessage("当前编辑尚未保存。").setNegativeButton("继续编辑", null)
-                .setPositiveButton("重拍", (dialog, which) -> listener.retake()).show();
+        if (pickingDepth) {
+            setPickingDepth(false);
+            return;
+        }
+        new AlertDialog.Builder(getContext()).setTitle(fromAlbum ? "返回照片构图？" : "放弃本次合影？")
+                .setMessage(fromAlbum ? "本次融合调整将丢失，相册原图不会改变。" : "当前编辑尚未保存。")
+                .setNegativeButton("继续编辑", null)
+                .setPositiveButton(fromAlbum ? "返回构图" : "重拍", (dialog, which) -> listener.retake()).show();
     }
 
-    void dispose() {
+    @Override void dispose() {
         if (closed) return;
         closed = true;
         selectionGeneration++;
@@ -860,7 +1036,7 @@ final class FusionEditorView extends CameraActivity.Editor {
         }
         void updateZoomControl() {
             zoomReset.setText(String.format(Locale.US,"%.1f× 复位",viewport.zoom()));
-            zoomReset.setVisibility(choice==OcclusionMode.MANUAL&&viewport.zoom()>1.01f?VISIBLE:GONE);
+            zoomReset.setVisibility(viewport.zoom()>1.01f?VISIBLE:GONE);
             zoomReset.setEnabled(!saving);
         }
         void resetViewport(){viewport.reset();clearDetail();updateZoomControl();}
@@ -870,7 +1046,7 @@ final class FusionEditorView extends CameraActivity.Editor {
             clearDetail();
             updateZoomControl();
         }
-        private boolean cleanPreview(){return mode==3&&showClean;}
+        private boolean cleanPreview(){return pickingDepth||(mode==3&&showClean);}
         private void fit() {
             imageRect.set(viewport.left(),viewport.top(),viewport.right(),viewport.bottom());
         }
@@ -883,7 +1059,7 @@ final class FusionEditorView extends CameraActivity.Editor {
         }
 
         DetailRequest detailRequest() {
-            if(choice!=OcclusionMode.MANUAL||debug!=FusionEngine.NORMAL||gestureActive||viewport.zoom()<1.2f
+            if(debug!=FusionEngine.NORMAL||gestureActive||viewport.zoom()<1.2f
                ||getWidth()==0||getHeight()==0)return null;
             RectF region=new RectF(FusionMask.clamp(viewport.photoX(0),0,1),FusionMask.clamp(viewport.photoY(0),0,1),
                     FusionMask.clamp(viewport.photoX(getWidth()),0,1),FusionMask.clamp(viewport.photoY(getHeight()),0,1));
@@ -917,6 +1093,15 @@ final class FusionEditorView extends CameraActivity.Editor {
                     canvas.drawCircle(viewport.screenX(p.x),viewport.screenY(p.y),dp(5),paint);
                     paint.setStyle(Paint.Style.FILL);
                 }
+                paint.setColor(Color.WHITE);
+            }
+            PointF reference = referencePoints[depthMember];
+            if (pickingDepth && reference != null) {
+                float x = viewport.screenX(reference.x), y = viewport.screenY(reference.y);
+                paint.setColor(Color.WHITE);
+                canvas.drawCircle(x, y, dp(7), paint);
+                paint.setColor(0xFF7045AC);
+                canvas.drawCircle(x, y, dp(5), paint);
                 paint.setColor(Color.WHITE);
             }
             if(drawing) {
@@ -982,7 +1167,7 @@ final class FusionEditorView extends CameraActivity.Editor {
         }
 
         @Override public boolean onTouchEvent(MotionEvent event) {
-            if(choice!=OcclusionMode.MANUAL||saving||debug!=FusionEngine.NORMAL)return false;
+            if(saving||debug!=FusionEngine.NORMAL)return false;
             float x=event.getX(),y=event.getY();
             switch(event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
@@ -1045,6 +1230,7 @@ final class FusionEditorView extends CameraActivity.Editor {
                     updateBrush();updateStatus();
                     if(changed)refresh();
                     if(select)selectAt(nx(x),ny(y));
+                    if(tap&&pickingDepth)setDepthReference(new PointF(nx(x),ny(y)));
                     return true;
                 case MotionEvent.ACTION_CANCEL:
                     cancelInteraction();

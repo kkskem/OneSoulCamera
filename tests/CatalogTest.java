@@ -63,6 +63,45 @@ public final class CatalogTest {
             if(table)assert LiveCatalog.matchesScene("美食",e.scene);
         }
         assert xinyi==8 && sinuo==8 && ranks.size()==43;
+        int[] additional={0,0,0};
+        String[] members={"乃琳","嘉然","贝拉"};
+        String[][] scenes={{"旅游","美食","日常","日常","旅游","日常"},
+                           {"旅游","日常","旅游","美食","旅游","美食"},
+                           {"日常","旅游","旅游","旅游","日常","日常"},
+                           {"日常","旅游","日常","旅游"}};
+        for(int i=0;i<scenes.length;i++)for(int j=0;j<scenes[i].length;j++){
+            String file="njbg".charAt(i)+"0"+(j+1)+".png";
+            String id="b:"+file;
+            LiveCatalog.Entry e=LiveCatalog.lookup(file);
+            assert e!=null && ranks.add(e.rank) && e.rank==LiveCatalog.order(file);
+            assert LiveCatalog.scene(file).equals(scenes[i][j]);
+            assert LiveCatalog.group(id)==(i==3);
+            assert !LiveCatalog.matchesMember("心宜",e.member)&&!LiveCatalog.matchesMember("思诺",e.member);
+            for(int k=0;k<members.length;k++){
+                boolean matched=LiveCatalog.matchesMember(members[k],e.member);
+                assert matched==(i==k || i==3&&!(j==2&&k==1));
+                if(matched)additional[k]++;
+            }
+            boolean standing=file.equals("j01.png")||file.equals("j05.png")||file.equals("b05.png");
+            assert LiveCatalog.grounded(id)==standing;
+            assert LiveCatalog.fullLength(id)==(standing||file.equals("g04.png"));
+            assert !LiveCatalog.fullLength("f:"+file)&&!LiveCatalog.group("f:"+file);
+            for(float ratio:new float[]{.5625f,.75f,4f/3f,16f/9f}){
+                float aspect=standing?2.6f:i==3?.68f:1.3f;
+                float width=LiveCatalog.initialWidth(id,ratio,aspect);
+                assert width>0&&width<=1&&width*ratio*aspect<=1.0001f;
+            }
+        }
+        assert additional[0]==10&&additional[1]==9&&additional[2]==10;
+        assert ranks.size()==65;
+        for(int rank=0;rank<65;rank++)assert ranks.contains(rank);
+        assert LiveCatalog.initialWidth("b:g02.png",.75f,.64f)==.94f;
+        assert LiveCatalog.lookup("n04.png").title.equals("蝶影问好");
+        assert LiveCatalog.initialWidth("b:n04.png",.75f,1.5f)<=.72f;
+        assert LiveCatalog.initialWidth("b:n04.png",1.78f,1.5f)*1.78f*1.5f<=.851f;
+        assert LiveCatalog.initialWidth("b:b04.png",1f,1f)<.7f;
+        assert LiveCatalog.group("b:full07.png")&&LiveCatalog.grounded("b:full07.png");
+        assert !LiveCatalog.grounded("b:full03.png")&&!LiveCatalog.grounded(null);
         assert LiveCatalog.matchesMember("自定义","自定义");
         assert !LiveCatalog.fullLength(null)&&!LiveCatalog.fullLength("b:full99.png");
         assert LiveCatalog.fullLength("b:live08.png")&&!LiveCatalog.fullLength("b:live15.png");

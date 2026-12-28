@@ -42,6 +42,7 @@ def main() -> None:
     parser.add_argument('--signing-dir', type=Path, default=None)
     parser.add_argument('--edition', choices=['lite','full'], default='lite')
     parser.add_argument('--alias', default='onesoul-dev', help='签名别名')
+    parser.add_argument('--trial', action='store_true', help='独立安装，保留正式版应用及其私有数据')
     args = parser.parse_args()
     lite = args.edition == 'lite'
     label = 'Lite' if lite else 'Full'
@@ -67,6 +68,12 @@ def main() -> None:
     if not lite:
         required_files.extend([aar, PROJECT/'assets/depth/model.onnx', PROJECT/'assets/segment/encoder.onnx',
                                PROJECT/'assets/segment/decoder.onnx'])
+    # Check that all 22 new assets are available. Do not silently ship
+    # a partial library if someone prepared only the old v1.3.0 assets.
+    for prefix, count in [('n', 6), ('j', 6), ('b', 6), ('g', 4)]:
+        for idx in range(1, count+1):
+            for subdir in ('characters', 'preview'):
+                required_files.append(PROJECT / 'assets' / subdir / f'{prefix}{idx:02}.png')
     if args.signing_dir:
         required_files.extend([keystore,password])
     for required in required_files:
@@ -97,6 +104,10 @@ def main() -> None:
         document.set('package','com.lingying.heying.lite')
         document.find('application').set(ANDROID_NS+'label','一个魂儿相机·轻量版')
         document.find('application/activity').set(ANDROID_NS+'name','com.lingying.heying.LiteActivity')
+    if args.trial:
+        document.set('package', document.get('package') + '.trial')
+        document.find('application').set(ANDROID_NS+'label', '一个魂儿·轻量测试' if lite else '一个魂儿·完整测试')
+        label += '-Trial'
     ET.register_namespace('android',ANDROID_NS[1:-1])
     manifest = build / 'AndroidManifest.xml'
     ET.ElementTree(document).write(manifest,encoding='utf-8',xml_declaration=True)
@@ -119,7 +130,7 @@ def main() -> None:
                     archive.extract(name, ort)
         jars.append(ort / 'classes.jar')
     shared = {'CameraActivity','CameraGeometry','CameraMemoryPolicy','CameraUi',
-              'LayerTransform','LiveCatalog','OverlayView','PoseFit'}
+              'LayerTransform','LiveCatalog','OverlayView','PoseFit','FusionMask','Composition','ExportLayers','CubicSampling'}
     sources = [f for f in sorted((PROJECT/'src').glob('*.java'))
                if (f.stem in shared or f.stem=='LiteActivity') and lite
                or (not lite and f.stem!='LiteActivity')]

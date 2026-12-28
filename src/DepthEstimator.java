@@ -18,6 +18,20 @@ final class DepthEstimator {
     private static final float[] STD = {.229f, .224f, .225f};
 
     static float[] estimate(Context context, Bitmap photo, int outW, int outH) throws Exception {
+        return estimate(context, photo, outW, outH, 518);
+    }
+
+    // Accessed only on the single scene-analysis executor.
+    private static OrtSession previewSession;
+
+    static void releasePreview() {
+        if (previewSession == null) return;
+        try { previewSession.close(); }
+        catch (Exception e) { Log.w("OneSoulDepth", "close preview", e); }
+        previewSession = null;
+    }
+
+    static float[] estimate(Context context, Bitmap photo, int outW, int outH, int side) throws Exception {
         // Monocular models can hallucinate distance gradients on blank walls.
         // Skip auto occlusion when the source has no meaningful local edges.
         if (isFeatureless(photo)) {
@@ -27,7 +41,7 @@ final class DepthEstimator {
             return flat;
         }
         // Preserve aspect ratio; model uses 14-pixel patches and supports dynamic shapes.
-        float scale = 518f / Math.max(photo.getWidth(), photo.getHeight());
+        float scale = (float) side / Math.max(photo.getWidth(), photo.getHeight());
         int w = Math.max(14, Math.round(photo.getWidth() * scale / 14) * 14);
         int h = Math.max(14, Math.round(photo.getHeight() * scale / 14) * 14);
         Bitmap input = Bitmap.createScaledBitmap(photo, w, h, true);
@@ -49,8 +63,12 @@ final class DepthEstimator {
             options.setIntraOpNumThreads(Math.min(4, Math.max(1, Runtime.getRuntime().availableProcessors())));
             options.setInterOpNumThreads(1);
             options.setMemoryPatternOptimization(false);
-            try (OrtSession session = env.createSession(modelFile(context).getAbsolutePath(), options);
-                 OnnxTensor tensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(rgb),
+            boolean preview = side < 518;
+            if (!preview) releasePreview();
+            OrtSession session = previewSession;
+            if (session == null) session = env.createSession(modelFile(context).getAbsolutePath(), options);
+            if (preview) previewSession = session;
+            try (OnnxTensor tensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(rgb),
                          new long[]{1, 3, h, w})) {
                 long loaded = android.os.SystemClock.elapsedRealtime();
                 try (OrtSession.Result result = session.run(Collections.singletonMap("pixel_values", tensor))) {
@@ -62,6 +80,8 @@ final class DepthEstimator {
                 }
                 Log.i("OneSoulDepth", "model load=" + (loaded - start) + "ms inference="
                         + (android.os.SystemClock.elapsedRealtime() - loaded) + "ms input=" + w + "x" + h);
+            } finally {
+                if (!preview) session.close();
             }
         }
         // Depth Anything V2 relative model outputs inverse depth (larger means nearer).

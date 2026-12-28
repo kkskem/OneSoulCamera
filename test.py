@@ -5,7 +5,7 @@ base = Path(__file__).resolve().parent
 dest = base / 'build/test-classes'
 dest.mkdir(parents=True, exist_ok=True)
 src = base / 'src'
-names = 'CameraGeometry FusionTone FusionMask ObjectLayers OcclusionMode EditHistory PhotoViewport LayerTransform CameraMemoryPolicy PoseFit LiveCatalog'.split()
+names = 'CameraGeometry FusionTone FusionMask ObjectLayers OcclusionMode EditHistory PhotoViewport LayerTransform CameraMemoryPolicy PoseFit LiveCatalog Composition PreviewMotion CubicSampling'.split()
 tests = sorted((base / 'tests').glob('*.java'))
 subprocess.run(['javac', '-encoding', 'UTF-8', '-d', dest, *[src/(name+'.java') for name in names], *tests], check=True)
 for test in tests:
